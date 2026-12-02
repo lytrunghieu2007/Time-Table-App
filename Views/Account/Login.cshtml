@@ -1,12 +1,12 @@
-﻿@{
-    ViewData["Title"] = "Đăng nhập";
+@{
+    ViewData["Title"] = Lang.T("Đăng nhập", "Login");
 }
 
 <div class="row justify-content-center mt-4">
     <div class="col-md-5">
         <div class="card shadow-sm">
             <div class="card-body p-4">
-                <h3 class="text-center text-primary mb-3">Đăng nhập hệ thống</h3>
+                <h3 class="text-center text-primary mb-3">@Lang.T("Đăng nhập hệ thống", "System Login")</h3>
 
                 @if (TempData["AdminRequired"] != null)
                 {
@@ -25,20 +25,22 @@
                     <input type="hidden" name="returnUrl" value="@ViewBag.ReturnUrl" />
 
                     <div class="mb-3">
-                        <label class="form-label fw-bold">Tên đăng nhập</label>
-                        <input name="username" class="form-control" placeholder="Nhập username..." required />
+                        <label class="form-label fw-bold">@Lang.T("Tên đăng nhập", "Username")</label>
+                        <input name="username" class="form-control" placeholder="@Lang.T("Nhập username...", "Enter username...")" required />
                     </div>
 
                     <div class="mb-3">
-                        <label class="form-label fw-bold">Mật khẩu</label>
-                        <input name="password" type="password" class="form-control" placeholder="Nhập mật khẩu..." required />
+                        <label class="form-label fw-bold">@Lang.T("Mật khẩu", "Password")</label>
+                        <input name="password" type="password" class="form-control" placeholder="@Lang.T("Nhập mật khẩu...", "Enter password...")" required />
                     </div>
 
-                    <button type="submit" class="btn btn-primary w-100">Đăng nhập</button>
+                    <button type="submit" class="btn btn-primary w-100">@Lang.T("Đăng nhập", "Login")</button>
                 </form>
 
                 <div class="text-center mt-3">
-                    <a asp-action="Register" class="text-decoration-none">Chưa có tài khoản sinh viên? Đăng ký ngay</a>
+                    <a asp-action="Register" class="text-decoration-none">
+                        @Lang.T("Chưa có tài khoản sinh viên? Đăng ký ngay", "Don't have a student account? Register now")
+                    </a>
                 </div>
             </div>
         </div>

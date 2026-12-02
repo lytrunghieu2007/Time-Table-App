@@ -1,5 +1,8 @@
-﻿<!DOCTYPE html>
-<html lang="en">
+@{
+    var currentUrl = Context.Request.Path + Context.Request.QueryString;
+}
+<!DOCTYPE html>
+<html lang="@Lang.Current">
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -13,57 +16,85 @@
     <header>
         <nav class="navbar navbar-expand-sm navbar-toggleable-sm navbar-light bg-white border-bottom box-shadow mb-3">
             <div class="container-fluid">
-                <a class="navbar-brand" asp-area="" asp-controller="Home" asp-action="Index">TimeTableApp</a>
+                <a class="navbar-brand fw-bold text-primary" asp-area="" asp-controller="Schedules" asp-action="Index">TimeTableApp</a>
                 <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target=".navbar-collapse" aria-controls="navbarSupportedContent"
                         aria-expanded="false" aria-label="Toggle navigation">
                     <span class="navbar-toggler-icon"></span>
                 </button>
                 <div class="navbar-collapse collapse d-sm-inline-flex justify-content-between">
                     <ul class="navbar-nav flex-grow-1">
+                        <li class="nav-item">
+                            <a class="nav-link text-dark" asp-area="" asp-controller="Subjects" asp-action="Index">@Lang.T("Môn học", "Subjects")</a>
                         </li>
                         <li class="nav-item">
-                            <a class="nav-link text-dark" asp-area="" asp-controller="Subjects" asp-action="Index">Môn học</a>
+                            <a class="nav-link text-dark" asp-area="" asp-controller="Teachers" asp-action="Index">@Lang.T("Giảng viên", "Teachers")</a>
                         </li>
                         <li class="nav-item">
-                            <a class="nav-link text-dark" asp-area="" asp-controller="Teachers" asp-action="Index">Giảng viên</a>
+                            <a class="nav-link text-dark" asp-area="" asp-controller="Rooms" asp-action="Index">@Lang.T("Phòng học", "Rooms")</a>
                         </li>
+                        @if (User.IsInRole("Admin"))
+                        {
+                            <li class="nav-item">
+                                <a class="nav-link text-dark" asp-controller="Periods" asp-action="Index">@Lang.T("Tiết học", "Periods")</a>
+                            </li>
+                        }
                         <li class="nav-item">
-                            <a class="nav-link text-dark" asp-area="" asp-controller="Rooms" asp-action="Index">Phòng học</a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link text-primary fw-bold" asp-area="" asp-controller="Schedules" asp-action="Index">Thời khóa biểu</a>
+                            <a class="nav-link text-primary fw-bold" asp-area="" asp-controller="Schedules" asp-action="Index">@Lang.T("Thời khóa biểu", "Timetable")</a>
                         </li>
                     </ul>
-                    @* Cụm tài khoản nằm sát góc bên phải (ms-auto) *@
+
+                    @* Cụm chuyển đổi ngôn ngữ VN/EN & Tài khoản ở góc bên phải thanh điều hướng *@
                     <ul class="navbar-nav ms-auto align-items-center gap-2">
                         @if (User.Identity != null && User.Identity.IsAuthenticated)
                         {
                             <li class="nav-item">
                                 <span class="nav-link text-dark mb-0">
-                                    Xin chào, <strong>@User.Identity.Name</strong>
+                                    @Lang.T("Xin chào,", "Hello,") <strong>@User.Identity.Name</strong>
                                     @if (User.IsInRole("Admin"))
                                     {
                                         <span class="badge bg-danger ms-1">Admin</span>
                                     }
                                     else
                                     {
-                                        <span class="badge bg-primary ms-1">Lớp @User.FindFirst("ClassName")?.Value</span>
+                                        <span class="badge bg-primary ms-1">@Lang.T("Lớp", "Class") @User.FindFirst("ClassName")?.Value</span>
                                     }
                                 </span>
                             </li>
                             <li class="nav-item">
-                                <a class="btn btn-outline-danger btn-sm" asp-controller="Account" asp-action="Logout">Đăng xuất</a>
+                                <a class="btn btn-outline-danger btn-sm" asp-controller="Account" asp-action="Logout">@Lang.T("Đăng xuất", "Logout")</a>
                             </li>
                         }
                         else
                         {
                             <li class="nav-item">
-                                <a class="btn btn-outline-primary btn-sm" asp-controller="Account" asp-action="Login">Đăng nhập</a>
+                                <a class="btn btn-outline-primary btn-sm" asp-controller="Account" asp-action="Login">@Lang.T("Đăng nhập", "Login")</a>
                             </li>
                             <li class="nav-item">
-                                <a class="btn btn-primary btn-sm" asp-controller="Account" asp-action="Register">Đăng ký</a>
+                                <a class="btn btn-primary btn-sm" asp-controller="Account" asp-action="Register">@Lang.T("Đăng ký", "Register")</a>
                             </li>
                         }
+
+                        @* Nút chuyển ngôn ngữ VN / EN ở sát góc bên phải thanh điều hướng *@
+                        <li class="nav-item ms-sm-1">
+                            <div class="btn-group btn-group-sm" role="group" aria-label="Language switcher">
+                                <a asp-controller="Language"
+                                   asp-action="Set"
+                                   asp-route-lang="vi"
+                                   asp-route-returnUrl="@currentUrl"
+                                   class="btn @(!Lang.IsEnglish ? "btn-dark fw-bold" : "btn-outline-secondary")"
+                                   title="Tiếng Việt">
+                                    VN
+                                </a>
+                                <a asp-controller="Language"
+                                   asp-action="Set"
+                                   asp-route-lang="en"
+                                   asp-route-returnUrl="@currentUrl"
+                                   class="btn @(Lang.IsEnglish ? "btn-dark fw-bold" : "btn-outline-secondary")"
+                                   title="English">
+                                    EN
+                                </a>
+                            </div>
+                        </li>
                     </ul>
                 </div>
             </div>
@@ -77,7 +108,7 @@
 
     <footer class="border-top footer text-muted">
         <div class="container">
-            &copy; 2026 - TimeTableApp - <a asp-area="" asp-controller="Home" asp-action="Privacy">Privacy</a>
+            &copy; 2026 - TimeTableApp - <a asp-area="" asp-controller="Home" asp-action="Privacy">@Lang.T("Chính sách bảo mật", "Privacy")</a>
         </div>
     </footer>
     <script src="~/lib/jquery/dist/jquery.min.js"></script>
@@ -86,4 +117,3 @@
     @await RenderSectionAsync("Scripts", required: false)
 </body>
 </html>
-

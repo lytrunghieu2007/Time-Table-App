@@ -1,22 +1,36 @@
-﻿@model TimetableApp.Models.Schedule
+@model TimetableApp.Models.Schedule
 
 @{
-    ViewData["Title"] = "Xóa lịch học";
+    ViewData["Title"] = Lang.T("Xóa lịch học", "Delete Schedule");
+    var pWord = Lang.T("Tiết", "Period");
+    var periodLabel = Model.StartPeriod == Model.EndPeriod
+        ? $"{pWord} {Model.StartPeriod}"
+        : $"{pWord} {Model.StartPeriod} → {pWord} {Model.EndPeriod}";
 }
 
-<h2 class="mt-3 text-danger">Xác nhận xóa lịch học</h2>
-<p>Bạn có chắc chắn muốn xóa buổi học này khỏi thời khóa biểu không?</p>
+<h2 class="mt-3 text-danger">@Lang.T("Xác nhận xóa lịch học", "Confirm Delete Schedule")</h2>
+<p>@Lang.T("Bạn có chắc chắn muốn xóa buổi học này khỏi thời khóa biểu không?", "Are you sure you want to remove this session from the timetable?")</p>
 
-<div class="card p-3 mb-3" style="max-width: 500px;">
-    <p><strong>Lớp:</strong> @Model.ClassName</p>
-    <p><strong>Thời gian:</strong> Thứ @Model.DayOfWeek - Ca @Model.TimeSlot</p>
-    <p><strong>Môn học:</strong> @Model.Subject?.SubjectName</p>
-    <p><strong>Giảng viên:</strong> @Model.Teacher?.FullName</p>
-    <p><strong>Phòng:</strong> @Model.Room?.RoomName</p>
+<div class="card p-3 mb-3" style="max-width: 520px;">
+    <p>
+        <strong>@Lang.T("Lớp", "Class") @(Model.IsCombinedClass ? Lang.T("(Học ghép)", "(Combined)") : ""):</strong>
+        @Model.ClassName
+    </p>
+    <p><strong>@Lang.T("Thời gian:", "Time:")</strong> @Lang.DayName(Model.DayOfWeek) - @periodLabel</p>
+    @if (Model.StartDate.HasValue || Model.EndDate.HasValue)
+    {
+        <p>
+            <strong>@Lang.T("Ngày áp dụng:", "Date range:")</strong>
+            @(Model.StartDate?.ToString("dd/MM/yyyy") ?? "...") → @(Model.EndDate?.ToString("dd/MM/yyyy") ?? "...")
+        </p>
+    }
+    <p><strong>@Lang.T("Môn học:", "Subject:")</strong> @Model.Subject?.SubjectName</p>
+    <p><strong>@Lang.T("Giảng viên:", "Lecturer:")</strong> @Model.Teacher?.FullName</p>
+    <p><strong>@Lang.T("Phòng:", "Room:")</strong> @Model.Room?.RoomName</p>
 </div>
 
 <form asp-action="Delete" method="post">
     <input type="hidden" asp-for="ScheduleId" />
-    <button type="submit" class="btn btn-danger">Xác nhận xóa</button>
-    <a asp-action="Index" class="btn btn-secondary ms-2">Quay lại</a>
+    <button type="submit" class="btn btn-danger">@Lang.T("Xác nhận xóa", "Confirm Delete")</button>
+    <a asp-action="Index" class="btn btn-secondary ms-2">@Lang.T("Quay lại", "Back")</a>
 </form>

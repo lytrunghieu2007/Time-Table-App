@@ -1,14 +1,14 @@
-﻿@model TimetableApp.Models.User
+@model TimetableApp.Models.User
 
 @{
-    ViewData["Title"] = "Đăng ký tài khoản Sinh viên";
+    ViewData["Title"] = Lang.T("Đăng ký tài khoản Sinh viên", "Student Registration");
 }
 
 <div class="row justify-content-center mt-4">
     <div class="col-md-5">
         <div class="card shadow-sm">
             <div class="card-body p-4">
-                <h3 class="text-center text-success mb-3">Đăng ký tài khoản Sinh viên</h3>
+                <h3 class="text-center text-success mb-3">@Lang.T("Đăng ký tài khoản Sinh viên", "Student Registration")</h3>
 
                 @if (ViewBag.Error != null)
                 {
@@ -17,13 +17,13 @@
 
                 <form asp-action="Register" method="post">
                     <div class="mb-3">
-                        <label class="form-label fw-bold">Tên đăng nhập (Mã SV)</label>
-                        <input asp-for="Username" class="form-control" placeholder="VD: sv001" required />
+                        <label class="form-label fw-bold">@Lang.T("Tên đăng nhập (Mã SV)", "Username (Student ID)")</label>
+                        <input asp-for="Username" class="form-control" placeholder="@Lang.T("VD: sv001", "e.g. sv001")" required />
                     </div>
 
                     <div class="mb-3">
-                        <label class="form-label fw-bold">Lớp học</label>
-                        <input asp-for="ClassName" list="classSuggestions" class="form-control" placeholder="Chọn hoặc nhập tên lớp (VD: CNTT-K21)" required />
+                        <label class="form-label fw-bold">@Lang.T("Lớp học", "Class")</label>
+                        <input asp-for="ClassName" list="classSuggestions" class="form-control" placeholder="@Lang.T("Chọn hoặc nhập tên lớp (VD: CNTT-K21)", "Select or enter your class (e.g. CNTT-K21)")" required />
                         <datalist id="classSuggestions">
                             @if (ViewBag.ExistingClasses != null)
                             {
@@ -36,15 +36,17 @@
                     </div>
 
                     <div class="mb-3">
-                        <label class="form-label fw-bold">Mật khẩu</label>
+                        <label class="form-label fw-bold">@Lang.T("Mật khẩu", "Password")</label>
                         <input asp-for="Password" type="password" class="form-control" required />
                     </div>
 
-                    <button type="submit" class="btn btn-success w-100">Đăng ký</button>
+                    <button type="submit" class="btn btn-success w-100">@Lang.T("Đăng ký", "Register")</button>
                 </form>
 
                 <div class="text-center mt-3">
-                    <a asp-action="Login" class="text-decoration-none">Đã có tài khoản? Quay lại đăng nhập</a>
+                    <a asp-action="Login" class="text-decoration-none">
+                        @Lang.T("Đã có tài khoản? Quay lại đăng nhập", "Already have an account? Back to Login")
+                    </a>
                 </div>
             </div>
         </div>

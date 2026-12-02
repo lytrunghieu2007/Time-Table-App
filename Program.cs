@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using TimetableApp.Data;
 using TimetableApp.Models;
+using TimetableApp.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -20,24 +21,47 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.ExpireTimeSpan = TimeSpan.FromHours(2);
     });
 
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<LanguageService>();
 builder.Services.AddControllersWithViews();
 
 var app = builder.Build();
 
-// 3. Tự động tạo sẵn tài khoản Admin (admin / 123456) nếu chưa có trong SQLite
-using (var scope = app.Services.CreateScope())
+// 3. Tự động tạo sẵn tài khoản Admin (admin / 123456) và 5 tiết học mặc định nếu chưa có trong SQLite
+if (!EF.IsDesignTime)
 {
-    var db = scope.ServiceProvider.GetRequiredService<TimetableContext>();
-    if (!db.Users.Any(u => u.Username == "admin"))
+    using (var scope = app.Services.CreateScope())
     {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes("123456"));
-        db.Users.Add(new User
+        var db = scope.ServiceProvider.GetRequiredService<TimetableContext>();
+        if (!db.Users.Any(u => u.Username == "admin"))
         {
-            Username = "admin",
-            Password = Convert.ToBase64String(bytes),
-            Role = "Admin"
-        });
-        db.SaveChanges();
+            var bytes = SHA256.HashData(Encoding.UTF8.GetBytes("123456"));
+            db.Users.Add(new User
+            {
+                Username = "admin",
+                Password = Convert.ToBase64String(bytes),
+                Role = "Admin"
+            });
+            db.SaveChanges();
+        }
+
+        // Tự động tạo sẵn 10 tiết học mặc định (Sáng: Tiết 1-5, Chiều: Tiết 6-10) nếu bảng Periods đang trống
+        if (!db.Periods.Any())
+        {
+            db.Periods.AddRange(
+                new Period { PeriodNumber = 1, PeriodName = "Tiết 1", TimeRange = "06:45 - 07:35" },
+                new Period { PeriodNumber = 2, PeriodName = "Tiết 2", TimeRange = "07:40 - 08:30" },
+                new Period { PeriodNumber = 3, PeriodName = "Tiết 3", TimeRange = "08:40 - 09:30" },
+                new Period { PeriodNumber = 4, PeriodName = "Tiết 4", TimeRange = "09:35 - 10:25" },
+                new Period { PeriodNumber = 5, PeriodName = "Tiết 5", TimeRange = "10:30 - 11:20" },
+                new Period { PeriodNumber = 6, PeriodName = "Tiết 6", TimeRange = "13:00 - 13:50" },
+                new Period { PeriodNumber = 7, PeriodName = "Tiết 7", TimeRange = "13:55 - 14:45" },
+                new Period { PeriodNumber = 8, PeriodName = "Tiết 8", TimeRange = "14:55 - 15:45" },
+                new Period { PeriodNumber = 9, PeriodName = "Tiết 9", TimeRange = "15:50 - 16:40" },
+                new Period { PeriodNumber = 10, PeriodName = "Tiết 10", TimeRange = "16:45 - 17:35" }
+            );
+            db.SaveChanges();
+        }
     }
 }
 

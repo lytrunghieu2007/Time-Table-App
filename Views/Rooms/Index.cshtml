@@ -1,41 +1,43 @@
 @model IEnumerable<TimetableApp.Models.Room>
 
 @{
-    ViewData["Title"] = "Index";
+    ViewData["Title"] = Lang.T("Phòng học", "Rooms");
 }
 
-<h1>Index</h1>
+<div class="d-flex justify-content-between align-items-center mt-3 mb-3">
+    <h2 class="text-primary mb-0">@Lang.T("Danh sách Phòng học", "Rooms")</h2>
+    @if (User.IsInRole("Admin"))
+    {
+        <a asp-action="Create" class="btn btn-primary">@Lang.T("+ Thêm phòng học", "+ Add Room")</a>
+    }
+</div>
 
-<p>
-    <a asp-action="Create">Create New</a>
-</p>
-<table class="table">
-    <thead>
+<table class="table table-bordered table-striped align-middle">
+    <thead class="table-dark">
         <tr>
-            <th>
-                @Html.DisplayNameFor(model => model.RoomName)
-            </th>
-            <th>
-                @Html.DisplayNameFor(model => model.Capacity)
-            </th>
-            <th></th>
+            <th>@Lang.T("Tên phòng học", "Room Name")</th>
+            <th>@Lang.T("Sức chứa", "Capacity")</th>
+            @if (User.IsInRole("Admin"))
+            {
+                <th style="width: 210px;">@Lang.T("Hành động", "Actions")</th>
+            }
         </tr>
     </thead>
     <tbody>
-@foreach (var item in Model) {
-        <tr>
-            <td>
-                @Html.DisplayFor(model => item.RoomName)
-            </td>
-            <td>
-                @Html.DisplayFor(model => item.Capacity)
-            </td>
-            <td>
-                <a asp-action="Edit" asp-route-id="@item.RoomId">Edit</a> |
-                <a asp-action="Details" asp-route-id="@item.RoomId">Details</a> |
-                <a asp-action="Delete" asp-route-id="@item.RoomId">Delete</a>
-            </td>
-        </tr>
-}
+        @foreach (var item in Model)
+        {
+            <tr>
+                <td><strong>@item.RoomName</strong></td>
+                <td>@item.Capacity</td>
+                @if (User.IsInRole("Admin"))
+                {
+                    <td class="d-flex gap-1">
+                        <a asp-action="Edit" asp-route-id="@item.RoomId" class="btn btn-warning btn-sm">@Lang.T("Sửa", "Edit")</a>
+                        <a asp-action="Details" asp-route-id="@item.RoomId" class="btn btn-info btn-sm text-dark">@Lang.T("Chi tiết", "Details")</a>
+                        <a asp-action="Delete" asp-route-id="@item.RoomId" class="btn btn-danger btn-sm">@Lang.T("Xóa", "Delete")</a>
+                    </td>
+                }
+            </tr>
+        }
     </tbody>
 </table>

@@ -1,38 +1,17 @@
 @model TimetableApp.Models.Subject
 
 @{
-    ViewData["Title"] = "Details";
+    ViewData["Title"] = Lang.T("Chi tiết môn học", "Subject Details");
 }
 
-<h1>Details</h1>
-
-<div>
-    <h4>Subject</h4>
-    <hr />
-    <dl class="row">
-        <dt class = "col-sm-2">
-            @Html.DisplayNameFor(model => model.SubjectCode)
-        </dt>
-        <dd class = "col-sm-10">
-            @Html.DisplayFor(model => model.SubjectCode)
-        </dd>
-    </dl>
-        <dt class = "col-sm-2">
-            @Html.DisplayNameFor(model => model.SubjectName)
-        </dt>
-        <dd class = "col-sm-10">
-            @Html.DisplayFor(model => model.SubjectName)
-        </dd>
-    </dl>
-        <dt class = "col-sm-2">
-            @Html.DisplayNameFor(model => model.Credits)
-        </dt>
-        <dd class = "col-sm-10">
-            @Html.DisplayFor(model => model.Credits)
-        </dd>
-    </dl>
+<h2 class="mt-3">@Lang.T("Chi tiết môn học", "Subject Details")</h2>
+<hr />
+<div class="card p-3 mb-3" style="max-width: 500px;">
+    <p><strong>@Lang.T("Mã môn học:", "Subject Code:")</strong> @Model.SubjectCode</p>
+    <p><strong>@Lang.T("Tên môn học:", "Subject Name:")</strong> @Model.SubjectName</p>
+    <p class="mb-0"><strong>@Lang.T("Số tín chỉ:", "Credits:")</strong> @Model.Credits</p>
 </div>
 <div>
-    <a asp-action="Edit" asp-route-id="@Model?.SubjectId">Edit</a> |
-    <a asp-action="Index">Back to List</a>
+    <a asp-action="Edit" asp-route-id="@Model?.SubjectId" class="btn btn-warning">@Lang.T("Sửa", "Edit")</a>
+    <a asp-action="Index" class="btn btn-secondary ms-2">@Lang.T("Quay lại", "Back")</a>
 </div>

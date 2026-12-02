@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using TimetableApp.Models;
 
 namespace TimetableApp.Data
@@ -14,5 +14,6 @@ namespace TimetableApp.Data
         public DbSet<Room> Rooms { get; set; }
         public DbSet<Schedule> Schedules { get; set; }
         public DbSet<User> Users { get; set; }
+        public DbSet<Period> Periods { get; set; }
     }
 }

@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -7,16 +7,19 @@ using System.Security.Cryptography;
 using System.Text;
 using TimetableApp.Data;
 using TimetableApp.Models;
+using TimetableApp.Services;
 
 namespace TimetableApp.Controllers
 {
     public class AccountController : Controller
     {
         private readonly TimetableContext _context;
+        private readonly LanguageService _lang;
 
-        public AccountController(TimetableContext context)
+        public AccountController(TimetableContext context, LanguageService lang)
         {
             _context = context;
+            _lang = lang;
         }
 
         private string HashPassword(string password)
@@ -25,14 +28,21 @@ namespace TimetableApp.Controllers
             return Convert.ToBase64String(bytes);
         }
 
-        // Lấy danh sách lớp đã có trong TKB để gợi ý khi sinh viên đăng ký
+        // Lấy danh sách từng lớp riêng lẻ đã có trong TKB (tách cả các lớp ghép) để gợi ý khi sinh viên đăng ký
         private async Task LoadExistingClassesAsync()
         {
-            ViewBag.ExistingClasses = await _context.Schedules
+            var rawClasses = await _context.Schedules
                 .Select(s => s.ClassName)
-                .Distinct()
-                .OrderBy(c => c)
                 .ToListAsync();
+
+            ViewBag.ExistingClasses = rawClasses
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .SelectMany(c => c.Split(new[] { ',', ';', '+' }, StringSplitOptions.RemoveEmptyEntries))
+                .Select(c => c.Trim())
+                .Where(c => !string.IsNullOrEmpty(c))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(c => c)
+                .ToList();
         }
 
         // 1. ĐĂNG NHẬP
@@ -53,12 +63,11 @@ namespace TimetableApp.Controllers
 
             if (user == null)
             {
-                ViewBag.Error = "Sai tên đăng nhập hoặc mật khẩu!";
+                ViewBag.Error = _lang.T("Sai tên đăng nhập hoặc mật khẩu!", "Invalid username or password!");
                 ViewBag.ReturnUrl = returnUrl;
                 return View();
             }
 
-            // Lưu Username, Role và ClassName vào Cookie Claims
             var claims = new List<Claim>
             {
                 new Claim(ClaimTypes.Name, user.Username),
@@ -93,7 +102,7 @@ namespace TimetableApp.Controllers
 
             if (string.IsNullOrWhiteSpace(user.ClassName))
             {
-                ViewBag.Error = "Vui lòng nhập hoặc chọn lớp học của bạn!";
+                ViewBag.Error = _lang.T("Vui lòng nhập hoặc chọn lớp học của bạn!", "Please enter or select your class!");
                 await LoadExistingClassesAsync();
                 return View(user);
             }
@@ -104,7 +113,7 @@ namespace TimetableApp.Controllers
             {
                 if (await _context.Users.AnyAsync(u => u.Username == user.Username))
                 {
-                    ViewBag.Error = "Tên đăng nhập này đã tồn tại!";
+                    ViewBag.Error = _lang.T("Tên đăng nhập này đã tồn tại!", "This username is already taken!");
                     await LoadExistingClassesAsync();
                     return View(user);
                 }
@@ -113,7 +122,10 @@ namespace TimetableApp.Controllers
                 _context.Users.Add(user);
                 await _context.SaveChangesAsync();
 
-                TempData["Success"] = $"Đăng ký thành công tài khoản lớp {user.ClassName}! Vui lòng đăng nhập.";
+                TempData["Success"] = _lang.T(
+                    $"Đăng ký thành công tài khoản lớp {user.ClassName}! Vui lòng đăng nhập.",
+                    $"Successfully registered student account for class {user.ClassName}! Please log in."
+                );
                 return RedirectToAction(nameof(Login));
             }
 
@@ -131,7 +143,10 @@ namespace TimetableApp.Controllers
         // 4. KHÔNG ĐỦ QUYỀN
         public IActionResult AccessDenied(string? returnUrl = null)
         {
-            TempData["AdminRequired"] = "Chức năng này chỉ dành cho Quản trị viên (Admin). Vui lòng đăng nhập tài khoản Admin!";
+            TempData["AdminRequired"] = _lang.T(
+                "Chức năng này chỉ dành cho Quản trị viên (Admin). Vui lòng đăng nhập tài khoản Admin!",
+                "This feature requires Administrator (Admin) access. Please log in with an Admin account!"
+            );
             return RedirectToAction(nameof(Login), new { returnUrl });
         }
     }

@@ -1,8 +1,13 @@
-﻿@{
-    ViewData["Title"] = "Home Page";
+@{
+    ViewData["Title"] = Lang.T("Trang chủ", "Home");
 }
 
-<div class="text-center">
-    <h1 class="display-4">Welcome</h1>
-    <p>Learn about <a href="https://learn.microsoft.com/aspnet/core">building Web apps with ASP.NET Core</a>.</p>
+<div class="text-center mt-5">
+    <h1 class="display-5 fw-bold text-primary">@Lang.T("Hệ Thống Quản Lý Thời Khóa Biểu", "Timetable Management System")</h1>
+    <p class="lead text-secondary mt-2">
+        @Lang.T("Tra cứu lịch học theo tuần, quản lý tiết học và ghép lớp học chung nhanh chóng.", "View weekly schedules, manage periods, and merge combined classes effortlessly.")
+    </p>
+    <a asp-controller="Schedules" asp-action="Index" class="btn btn-primary btn-lg mt-2">
+        @Lang.T("Xem Thời Khóa Biểu", "View Timetable")
+    </a>
 </div>
