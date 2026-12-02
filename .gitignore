@@ -1,0 +1,22 @@
+## Visual Studio / .NET
+.vs/
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.cache
+*.log
+*.tmp
+
+## SQLite temporary/WAL files
+*.db-shm
+*.db-wal
+*.db-journal
+
+## OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
