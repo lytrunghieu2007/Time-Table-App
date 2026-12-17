@@ -15,5 +15,65 @@ namespace TimetableApp.Data
         public DbSet<Schedule> Schedules { get; set; }
         public DbSet<User> Users { get; set; }
         public DbSet<Period> Periods { get; set; }
+
+        // Bảng mới cho TimeTableApp v2.0
+        public DbSet<SchoolClass> Classes { get; set; }
+        public DbSet<PasswordResetRequest> PasswordResetRequests { get; set; }
+        public DbSet<MakeupRequest> MakeupRequests { get; set; }
+        public DbSet<ClassActivityRequest> ClassActivityRequests { get; set; }
+        public DbSet<PersonalEvent> PersonalEvents { get; set; }
+        public DbSet<AppNotification> Notifications { get; set; }
+        public DbSet<TeacherSubject> TeacherSubjects { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+
+            modelBuilder.Entity<User>()
+                .HasOne(u => u.SchoolClass)
+                .WithMany(c => c.Students)
+                .HasForeignKey(u => u.ClassId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<User>()
+                .HasOne(u => u.Teacher)
+                .WithMany()
+                .HasForeignKey(u => u.TeacherId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<SchoolClass>()
+                .HasOne(c => c.HomeroomTeacher)
+                .WithMany()
+                .HasForeignKey(c => c.HomeroomTeacherId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<ClassActivityRequest>()
+                .HasOne(r => r.CreatedByUser)
+                .WithMany()
+                .HasForeignKey(r => r.CreatedByUserId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<ClassActivityRequest>()
+                .HasOne(r => r.Room)
+                .WithMany()
+                .HasForeignKey(r => r.RoomId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<TeacherSubject>()
+                .HasIndex(ts => new { ts.TeacherId, ts.SubjectId })
+                .IsUnique();
+
+            modelBuilder.Entity<TeacherSubject>()
+                .HasOne(ts => ts.Teacher)
+                .WithMany(t => t.TeacherSubjects)
+                .HasForeignKey(ts => ts.TeacherId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<TeacherSubject>()
+                .HasOne(ts => ts.Subject)
+                .WithMany(s => s.TeacherSubjects)
+                .HasForeignKey(ts => ts.SubjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+        }
     }
 }

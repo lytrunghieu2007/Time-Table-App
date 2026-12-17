@@ -2,35 +2,59 @@
 
 @{
     ViewData["Title"] = Lang.T("Thêm môn học", "Create Subject");
+    var allTeachers = ViewBag.AllTeachers as List<TimetableApp.Models.Teacher> ?? new List<TimetableApp.Models.Teacher>();
+    var selectedIds = ViewBag.SelectedTeacherIds as List<int> ?? new List<int>();
 }
 
 <h2 class="mt-3">@Lang.T("Thêm môn học mới", "Create Subject")</h2>
 <hr />
 <div class="row">
-    <div class="col-md-5">
-        <form asp-action="Create">
+    <div class="col-md-6">
+        <form asp-action="Create" method="post" class="card shadow-sm border-0 p-4 bg-white">
             <div asp-validation-summary="ModelOnly" class="text-danger mb-3"></div>
 
-            <div class="mb-3">
-                <label class="form-label fw-bold">@Lang.T("Mã môn học", "Subject Code")</label>
-                <input asp-for="SubjectCode" class="form-control" />
-                <span asp-validation-for="SubjectCode" class="text-danger"></span>
+            <div class="row">
+                <div class="col-md-5 mb-3">
+                    <label class="form-label fw-bold">@Lang.T("Mã môn học", "Subject Code")</label>
+                    <input asp-for="SubjectCode" class="form-control" required />
+                    <span asp-validation-for="SubjectCode" class="text-danger"></span>
+                </div>
+                <div class="col-md-7 mb-3">
+                    <label class="form-label fw-bold">@Lang.T("Số tín chỉ", "Credits")</label>
+                    <input asp-for="Credits" type="number" min="1" max="10" class="form-control" value="3" required />
+                    <span asp-validation-for="Credits" class="text-danger"></span>
+                </div>
             </div>
 
             <div class="mb-3">
                 <label class="form-label fw-bold">@Lang.T("Tên môn học", "Subject Name")</label>
-                <input asp-for="SubjectName" class="form-control" />
+                <input asp-for="SubjectName" class="form-control" required />
                 <span asp-validation-for="SubjectName" class="text-danger"></span>
             </div>
 
             <div class="mb-3">
-                <label class="form-label fw-bold">@Lang.T("Số tín chỉ", "Credits")</label>
-                <input asp-for="Credits" class="form-control" />
-                <span asp-validation-for="Credits" class="text-danger"></span>
+                <label class="form-label fw-bold text-primary">👨‍🏫 @Lang.T("Chọn các Giảng viên giảng dạy môn này", "Assign Lecturers Teaching This Subject")</label>
+                <div class="border rounded p-2 bg-light" style="max-height: 200px; overflow-y: auto;">
+                    @if (!allTeachers.Any())
+                    {
+                        <div class="small text-muted">@Lang.T("Chưa có giảng viên nào.", "No lecturers available.")</div>
+                    }
+                    @foreach (var t in allTeachers)
+                    {
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" name="selectedTeacherIds" value="@t.TeacherId" id="t_@t.TeacherId" checked="@selectedIds.Contains(t.TeacherId)" />
+                            <label class="form-check-label small" for="t_@t.TeacherId">
+                                <strong>@t.FullName</strong> <span class="text-muted">(@t.Department)</span>
+                            </label>
+                        </div>
+                    }
+                </div>
             </div>
 
-            <button type="submit" class="btn btn-success">@Lang.T("Lưu", "Create")</button>
-            <a asp-action="Index" class="btn btn-secondary ms-2">@Lang.T("Quay lại", "Back")</a>
+            <div class="d-flex gap-2">
+                <button type="submit" class="btn btn-success px-4">@Lang.T("Lưu", "Create")</button>
+                <a asp-action="Index" class="btn btn-secondary">@Lang.T("Quay lại", "Back")</a>
+            </div>
         </form>
     </div>
 </div>

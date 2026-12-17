@@ -1,0 +1,114 @@
+@inject IDbContextFactory<TimetableContext> DbFactory
+
+<div class="card border-success border-opacity-50 bg-light p-3 mb-3">
+    <div class="d-flex justify-content-between align-items-center mb-2">
+        <strong class="text-success small">🔍 @(IsEnglish ? "Live Free Room Checker (Blazor Server)" : "Tra cứu nhanh phòng học trống (Blazor Server)")</strong>
+        <button type="button" class="btn btn-outline-success btn-sm py-0" @onclick="CheckFreeRoomsAsync">
+            @(IsEnglish ? "Check Now" : "Kiểm tra ngay")
+        </button>
+    </div>
+
+    <div class="row g-2 mb-2">
+        <div class="col-md-4">
+            <label class="form-label small fw-bold mb-1">@(IsEnglish ? "Date" : "Ngày")</label>
+            <input type="date" class="form-control form-control-sm" value="@_targetDate.ToString("yyyy-MM-dd")" @onchange="OnDateChanged" />
+        </div>
+        <div class="col-6 col-md-4">
+            <label class="form-label small fw-bold mb-1">@(IsEnglish ? "Start Period" : "Từ tiết")</label>
+            <select class="form-select form-select-sm" @bind="_startPeriod" @bind:after="CheckFreeRoomsAsync">
+                @for (int i = 1; i <= 13; i++)
+                {
+                    <option value="@i">@(IsEnglish ? $"Period {i}" : $"Tiết {i}")</option>
+                }
+            </select>
+        </div>
+        <div class="col-6 col-md-4">
+            <label class="form-label small fw-bold mb-1">@(IsEnglish ? "End Period" : "Đến tiết")</label>
+            <select class="form-select form-select-sm" @bind="_endPeriod" @bind:after="CheckFreeRoomsAsync">
+                @for (int i = 1; i <= 13; i++)
+                {
+                    <option value="@i">@(IsEnglish ? $"Period {i}" : $"Tiết {i}")</option>
+                }
+            </select>
+        </div>
+    </div>
+
+    @if (_checked)
+    {
+        if (_freeRooms.Count == 0)
+        {
+            <div class="alert alert-warning py-1 px-2 small mb-0">
+                @(IsEnglish ? "No free rooms available for this time slot." : "Không còn phòng học trống trong khung tiết này.")
+            </div>
+        }
+        else
+        {
+            <div class="small text-secondary mb-1">
+                @(IsEnglish ? $"Found {_freeRooms.Count} available room(s):" : $"Tìm thấy {_freeRooms.Count} phòng đang trống:")
+            </div>
+            <div class="d-flex flex-wrap gap-1">
+                @foreach (var r in _freeRooms)
+                {
+                    <span class="badge bg-success py-1 px-2">
+                        🚪 @r.RoomName (@(IsEnglish ? "Cap" : "Sức chứa"): @r.Capacity)
+                    </span>
+                }
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public bool IsEnglish { get; set; }
+
+    private DateTime _targetDate = DateTime.Today.AddDays(1);
+    private int _startPeriod = 4;
+    private int _endPeriod = 5;
+    private bool _checked;
+    private List<Room> _freeRooms = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await CheckFreeRoomsAsync();
+    }
+
+    private async Task OnDateChanged(ChangeEventArgs e)
+    {
+        if (DateTime.TryParse(e.Value?.ToString(), out var dt))
+        {
+            _targetDate = dt.Date;
+            await CheckFreeRoomsAsync();
+        }
+    }
+
+    private async Task CheckFreeRoomsAsync()
+    {
+        if (_endPeriod < _startPeriod) _endPeriod = _startPeriod;
+
+        int vnDay = _targetDate.DayOfWeek == System.DayOfWeek.Sunday ? 8 : (int)_targetDate.DayOfWeek + 1;
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var allRooms = await db.Rooms.OrderBy(r => r.RoomName).ToListAsync();
+
+        var busyFromSchedules = (await db.Schedules
+            .Where(s => s.DayOfWeek == vnDay && s.StartPeriod <= _endPeriod && s.EndPeriod >= _startPeriod)
+            .ToListAsync())
+            .Where(s => (!s.StartDate.HasValue || _targetDate >= s.StartDate.Value.Date) &&
+                        (!s.EndDate.HasValue || _targetDate <= s.EndDate.Value.Date))
+            .Select(s => s.RoomId);
+
+        var busyFromMakeup = await db.MakeupRequests
+            .Where(m => m.Status == "Pending" && m.TargetDate == _targetDate && m.StartPeriod <= _endPeriod && m.EndPeriod >= _startPeriod)
+            .Select(m => m.RoomId)
+            .ToListAsync();
+
+        var busyFromActivities = await db.ClassActivityRequests
+            .Where(a => (a.Status == "Pending" || a.Status == "Approved") && a.RoomId.HasValue && a.TargetDate == _targetDate && a.StartPeriod <= _endPeriod && a.EndPeriod >= _startPeriod)
+            .Select(a => a.RoomId!.Value)
+            .ToListAsync();
+
+        var busySet = busyFromSchedules.Concat(busyFromMakeup).Concat(busyFromActivities).ToHashSet();
+        _freeRooms = allRooms.Where(r => !busySet.Contains(r.RoomId)).ToList();
+        _checked = true;
+    }
+}

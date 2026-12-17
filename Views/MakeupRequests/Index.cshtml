@@ -1,0 +1,141 @@
+@model IEnumerable<TimetableApp.Models.MakeupRequest>
+
+@{
+    ViewData["Title"] = Lang.T("Quản lý Lịch Dạy Bù", "Makeup Class Requests");
+    bool isAdmin = User.IsInRole("Admin");
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
+    <div>
+        <h2 class="text-primary mb-0">📝 @Lang.T(isAdmin ? "Phê duyệt Lịch Dạy Bù" : "Đăng ký & Lịch sử Dạy Bù", isAdmin ? "Makeup Class Approvals" : "My Makeup Requests")</h2>
+        <div class="small text-muted">
+            @Lang.T("Hệ thống tự động xếp thứ tự theo thời gian gửi trước (FCFS) và giữ chỗ trong thời gian chờ Admin duyệt.", "First-come-first-served (FCFS) reservation locks pending slots while awaiting Admin approval.")
+        </div>
+    </div>
+    @if (!isAdmin)
+    {
+        <a asp-action="Create" class="btn btn-warning fw-semibold">@Lang.T("+ Đăng ký dạy bù mới", "+ New Makeup Request")</a>
+    }
+</div>
+
+@if (TempData["Success"] != null)
+{
+    <div class="alert alert-success alert-dismissible fade show">
+        @TempData["Success"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+@if (TempData["Error"] != null)
+{
+    <div class="alert alert-warning alert-dismissible fade show">
+        @TempData["Error"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+
+<div class="table-responsive">
+    <table class="table table-bordered table-striped align-middle bg-white">
+        <thead class="table-dark">
+            <tr>
+                <th>@Lang.T("Thời gian gửi (FCFS)", "Submitted At")</th>
+                <th>@Lang.T("Giảng viên", "Lecturer")</th>
+                <th>@Lang.T("Lớp & Môn học", "Class & Subject")</th>
+                <th>@Lang.T("Ngày & Tiết dạy bù", "Target Date & Periods")</th>
+                <th>@Lang.T("Phòng", "Room")</th>
+                <th>@Lang.T("Trạng thái", "Status")</th>
+                <th style="width: 220px;">@Lang.T("Hành động", "Actions")</th>
+            </tr>
+        </thead>
+        <tbody>
+            @if (!Model.Any())
+            {
+                <tr>
+                    <td colspan="7" class="text-center text-muted py-4">
+                        @Lang.T("Chưa có yêu cầu dạy bù nào.", "No makeup class requests yet.")
+                    </td>
+                </tr>
+            }
+            @foreach (var item in Model)
+            {
+                <tr>
+                    <td class="small">@item.CreatedAt.ToString("dd/MM/yyyy HH:mm:ss")</td>
+                    <td><strong>@item.Teacher?.FullName</strong></td>
+                    <td>
+                        <div class="d-flex flex-wrap gap-1 align-items-center">
+                            @foreach (var cls in item.GetClassList())
+                            {
+                                <span class="badge bg-primary">@cls</span>
+                            }
+                            @if (item.IsCombinedClass)
+                            {
+                                <span class="badge bg-warning text-dark">👥 @Lang.T($"Ghép {item.GetClassList().Count}", $"Merged {item.GetClassList().Count}")</span>
+                            }
+                        </div>
+                        <div class="fw-semibold small mt-1">@item.Subject?.SubjectName</div>
+                        @if (!string.IsNullOrEmpty(item.Reason))
+                        {
+                            <div class="small text-muted fst-italic">@item.Reason</div>
+                        }
+                    </td>
+                    <td>
+                        <strong>@Lang.DayName(item.DayOfWeek), @item.TargetDate.ToString("dd/MM/yyyy")</strong>
+                        <div><span class="badge bg-dark">@Lang.T("Tiết", "P") @item.StartPeriod → @item.EndPeriod</span></div>
+                    </td>
+                    <td><span class="badge bg-success">@item.Room?.RoomName</span></td>
+                    <td>
+                        @if (item.Status == "Pending")
+                        {
+                            <span class="badge bg-warning text-dark">⏳ @Lang.T("Chờ duyệt (Đang giữ chỗ)", "Pending (Reserved)")</span>
+                        }
+                        else if (item.Status == "Approved")
+                        {
+                            <span class="badge bg-success">✅ @Lang.T("Đã duyệt", "Approved")</span>
+                        }
+                        else if (item.Status == "Rejected")
+                        {
+                            <span class="badge bg-danger">❌ @Lang.T("Từ chối", "Rejected")</span>
+                            @if (!string.IsNullOrEmpty(item.RejectReason))
+                            {
+                                <div class="small text-danger">@item.RejectReason</div>
+                            }
+                        }
+                        else
+                        {
+                            <span class="badge bg-secondary">@Lang.T("Đã hủy", "Cancelled")</span>
+                        }
+                    </td>
+                    <td>
+                        @if (item.Status == "Pending")
+                        {
+                            if (isAdmin)
+                            {
+                                <div class="d-flex flex-column gap-1">
+                                    <form asp-action="Approve" method="post">
+                                        <input type="hidden" name="id" value="@item.Id" />
+                                        <button type="submit" class="btn btn-success btn-sm w-100">✅ @Lang.T("Phê duyệt", "Approve")</button>
+                                    </form>
+                                    <form asp-action="Reject" method="post" class="d-flex gap-1">
+                                        <input type="hidden" name="id" value="@item.Id" />
+                                        <input type="text" name="rejectReason" class="form-control form-control-sm" placeholder="@Lang.T("Lý do...", "Reason...")" />
+                                        <button type="submit" class="btn btn-outline-danger btn-sm">@Lang.T("Từ chối", "Reject")</button>
+                                    </form>
+                                </div>
+                            }
+                            else
+                            {
+                                <form asp-action="Cancel" method="post">
+                                    <input type="hidden" name="id" value="@item.Id" />
+                                    <button type="submit" class="btn btn-outline-secondary btn-sm">@Lang.T("Hủy yêu cầu", "Cancel")</button>
+                                </form>
+                            }
+                        }
+                        else
+                        {
+                            <span class="small text-muted">-</span>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>

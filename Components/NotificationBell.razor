@@ -1,0 +1,268 @@
+@inject IDbContextFactory<TimetableContext> DbFactory
+@inject TimetableApp.Services.TomorrowScheduleService TomorrowService
+@implements IDisposable
+
+@if (UserId > 0)
+{
+    var tomorrowDate = DateTime.Today.AddDays(1);
+    int tomorrowVnDay = tomorrowDate.DayOfWeek == System.DayOfWeek.Sunday ? 8 : (int)tomorrowDate.DayOfWeek + 1;
+    string tomorrowDayLabel = IsEnglish
+        ? tomorrowDate.DayOfWeek.ToString()
+        : (tomorrowVnDay == 8 ? "Chủ nhật" : $"Thứ {tomorrowVnDay}");
+
+    <div class="position-relative d-inline-block">
+        <button type="button"
+                class="btn btn-outline-secondary btn-sm position-relative"
+                @onclick="ToggleDropdown"
+                title="@(IsEnglish ? "Notifications & Tomorrow Schedule" : "Thông báo & Lịch ngày mai")">
+            🔔
+            @if (UnreadCount > 0)
+            {
+                <span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger" style="font-size: 0.65rem;">
+                    @(UnreadCount > 9 ? "9+" : UnreadCount.ToString())
+                </span>
+            }
+        </button>
+
+        @if (_isOpen)
+        {
+            <div class="card shadow-lg position-absolute end-0 mt-2" style="width: 380px; max-width: 92vw; z-index: 1080;">
+                <div class="card-header bg-light d-flex justify-content-between align-items-center py-2">
+                    <strong class="small text-primary">
+                        🔔 @(IsEnglish ? "Notifications" : "Thông báo") (@UnreadCount)
+                    </strong>
+                    <div class="d-flex gap-2 align-items-center">
+                        @if (UnreadCount > 0)
+                        {
+                            <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size: 0.75rem;" @onclick="MarkAllReadAsync">
+                                @(IsEnglish ? "Mark all read" : "Đọc tất cả")
+                            </button>
+                        }
+                        <button type="button" class="btn-close" style="font-size: 0.65rem;" @onclick="() => _isOpen = false"></button>
+                    </div>
+                </div>
+
+                @* THẺ TÓM TẮT TRỰC TIẾP: NGÀY MAI CÓ LỊCH GÌ KHÔNG? *@
+                @if (_showTomorrowPanel)
+                {
+                    <div class="p-2 px-3 border-bottom tt-bell-tomorrow">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <strong class="small text-primary">
+                                📅 @(IsEnglish ? $"Tomorrow ({tomorrowDayLabel}, {tomorrowDate:dd/MM})" : $"Lịch ngày mai ({tomorrowDayLabel}, {tomorrowDate:dd/MM})")
+                            </strong>
+                            <a href="/Schedules?weekDate=@tomorrowDate.ToString("yyyy-MM-dd")" class="small text-decoration-none fw-semibold" style="font-size: 0.74rem;">
+                                @(IsEnglish ? "Open →" : "Xem TKB →")
+                            </a>
+                        </div>
+                        @if (_tomorrowItems.Count == 0)
+                        {
+                            <div class="small text-success fw-semibold">
+                                ✨ @(IsEnglish ? "No classes or activities tomorrow — free day!" : "Ngày mai bạn trống lịch học và hoạt động!")
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="d-flex flex-column gap-1">
+                                @foreach (var item in _tomorrowItems)
+                                {
+                                    var pText = item.StartPeriod == item.EndPeriod
+                                        ? (IsEnglish ? $"P{item.StartPeriod}" : $"T{item.StartPeriod}")
+                                        : (IsEnglish ? $"P{item.StartPeriod}-{item.EndPeriod}" : $"T{item.StartPeriod}-{item.EndPeriod}");
+                                    var badgeCls = item.Kind switch
+                                    {
+                                        "Makeup" => "bg-warning text-dark",
+                                        "Activity" => "bg-success",
+                                        "Personal" => "bg-secondary",
+                                        _ => "bg-primary"
+                                    };
+                                    <div class="small bg-white border rounded px-2 py-1 d-flex justify-content-between align-items-start gap-2">
+                                        <div>
+                                            <span class="badge @badgeCls me-1" style="font-size: 0.68rem;">@pText</span>
+                                            <strong class="text-dark">@item.Title</strong>
+                                            @if (!string.IsNullOrWhiteSpace(item.Location))
+                                            {
+                                                <div class="text-muted" style="font-size: 0.72rem;">📍 @item.Location @(!string.IsNullOrWhiteSpace(item.TimeRange) ? $"• 🕒 {item.TimeRange}" : "")</div>
+                                            }
+                                            else if (!string.IsNullOrWhiteSpace(item.TimeRange))
+                                            {
+                                                <div class="text-muted" style="font-size: 0.72rem;">🕒 @item.TimeRange</div>
+                                            }
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+
+                <div class="list-group list-group-flush" style="max-height: 320px; overflow-y: auto;">
+                    @if (_notifications.Count == 0)
+                    {
+                        <div class="p-3 text-center text-muted small">
+                            @(IsEnglish ? "No notifications yet." : "Chưa có thông báo nào.")
+                        </div>
+                    }
+                    else
+                    {
+                        @foreach (var n in _notifications)
+                        {
+                            var bgClass = n.Type == "MakeupConflict"
+                                ? "list-group-item-danger"
+                                : (n.Type == "TomorrowDigest" && !n.IsRead
+                                    ? "list-group-item-info"
+                                    : (!n.IsRead ? "list-group-item-light fw-semibold" : ""));
+
+                            <div class="list-group-item @bgClass py-2 px-3">
+                                <div class="d-flex justify-content-between align-items-start gap-2">
+                                    <div class="small fw-bold @(n.Type == "MakeupConflict" ? "text-danger" : "text-dark")">
+                                        @n.Title
+                                    </div>
+                                    @if (!n.IsRead)
+                                    {
+                                        <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size: 0.7rem;" @onclick="() => MarkReadAsync(n.Id)">
+                                            ✓
+                                        </button>
+                                    }
+                                </div>
+                                <div class="small text-secondary mt-1">@n.Message</div>
+                                <div class="d-flex justify-content-between align-items-center mt-1">
+                                    <span class="text-muted" style="font-size: 0.7rem;">@n.CreatedAt.ToString("dd/MM HH:mm")</span>
+                                    @if (!string.IsNullOrEmpty(n.RelatedUrl))
+                                    {
+                                        <a href="@n.RelatedUrl" class="small text-primary text-decoration-none" style="font-size: 0.75rem;" @onclick="() => MarkReadAsync(n.Id)">
+                                            @(IsEnglish ? "View →" : "Xem →")
+                                        </a>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public int UserId { get; set; }
+    [Parameter] public bool IsEnglish { get; set; }
+
+    private List<AppNotification> _notifications = new();
+    private List<TimetableApp.Services.TomorrowScheduleItem> _tomorrowItems = new();
+    private bool _showTomorrowPanel;
+    private bool _isOpen;
+    private volatile bool _disposed;
+    private System.Threading.Timer? _timer;
+
+    private int UnreadCount => _notifications.Count(n => !n.IsRead);
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (UserId > 0)
+        {
+            await LoadNotificationsAsync(includeTomorrow: true);
+            _timer = new System.Threading.Timer(OnTimerTick, null, TimeSpan.FromSeconds(25), TimeSpan.FromSeconds(25));
+        }
+    }
+
+    private void OnTimerTick(object? state)
+    {
+        if (_disposed) return;
+        _ = RefreshSafelyAsync();
+    }
+
+    private async Task RefreshSafelyAsync()
+    {
+        try
+        {
+            if (_disposed) return;
+            await LoadNotificationsAsync(includeTomorrow: _isOpen);
+            if (_disposed) return;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch
+        {
+            // Bỏ qua an toàn khi circuit đóng/chuyển trang
+        }
+    }
+
+    private async Task LoadNotificationsAsync(bool includeTomorrow = false)
+    {
+        if (UserId <= 0 || _disposed) return;
+        try
+        {
+            await TomorrowService.EnsureTomorrowDigestNotificationAsync(UserId);
+
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var role = await db.Users
+                .Where(u => u.Id == UserId)
+                .Select(u => u.Role)
+                .FirstOrDefaultAsync();
+
+            _showTomorrowPanel = role == "Student" || role == "Teacher";
+
+            _notifications = await db.Notifications
+                .Where(n => n.UserId == UserId)
+                .OrderByDescending(n => n.CreatedAt)
+                .Take(15)
+                .ToListAsync();
+
+            if (includeTomorrow && _showTomorrowPanel)
+            {
+                _tomorrowItems = await TomorrowService.GetTomorrowItemsForUserAsync(UserId);
+            }
+        }
+        catch
+        {
+            // Bỏ qua an toàn
+        }
+    }
+
+    private async Task ToggleDropdown()
+    {
+        _isOpen = !_isOpen;
+        if (_isOpen)
+        {
+            await LoadNotificationsAsync(includeTomorrow: true);
+        }
+    }
+
+    private async Task MarkReadAsync(int id)
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var item = await db.Notifications.FirstOrDefaultAsync(n => n.Id == id && n.UserId == UserId);
+            if (item != null && !item.IsRead)
+            {
+                item.IsRead = true;
+                await db.SaveChangesAsync();
+                await LoadNotificationsAsync(includeTomorrow: false);
+            }
+        }
+        catch { }
+    }
+
+    private async Task MarkAllReadAsync()
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var unread = await db.Notifications.Where(n => n.UserId == UserId && !n.IsRead).ToListAsync();
+            foreach (var item in unread)
+            {
+                item.IsRead = true;
+            }
+            await db.SaveChangesAsync();
+            await LoadNotificationsAsync(includeTomorrow: false);
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _timer?.Dispose();
+        _timer = null;
+    }
+}

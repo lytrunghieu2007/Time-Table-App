@@ -9,8 +9,8 @@ namespace TimetableApp.Models
         [Required(ErrorMessage = "Vui lòng nhập tên lớp")]
         public string ClassName { get; set; } = string.Empty; // Hỗ trợ 1 lớp (VD: CNTT-K21A) hoặc nhiều lớp ghép (VD: CNTT-K21A, CNTT-K21B)
 
-        // 2 = Thứ 2, 3 = Thứ 3, ..., 7 = Thứ 7
-        [Range(2, 7)]
+        // 2 = Thứ 2, 3 = Thứ 3, ..., 7 = Thứ 7, 8 = Chủ nhật
+        [Range(2, 8, ErrorMessage = "Vui lòng chọn thứ hợp lệ (Thứ 2 đến Chủ nhật)")]
         public int DayOfWeek { get; set; }
 
         // Tiết bắt đầu (VD: Tiết 1, Tiết 6)
@@ -27,6 +27,9 @@ namespace TimetableApp.Models
 
         [DataType(DataType.Date)]
         public DateTime? EndDate { get; set; }
+
+        // Loại lịch: Regular (Cố định) | Makeup (Dạy bù đã duyệt)
+        public string ScheduleType { get; set; } = "Regular";
 
         public string? Note { get; set; } // Ghi chú (có thể để trống)
 

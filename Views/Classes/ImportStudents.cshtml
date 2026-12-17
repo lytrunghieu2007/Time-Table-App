@@ -1,0 +1,395 @@
+@using TimetableApp.Services
+@{
+    ViewData["Title"] = Lang.T("AI Import Danh sách Sinh viên & Cấp tài khoản", "AI Student Roster Import & Auto Accounts");
+    var targetClass = ViewBag.TargetClass as TimetableApp.Models.SchoolClass;
+    int? targetClassId = ViewBag.TargetClassId as int?;
+    bool hasSavedKey = ViewBag.HasSavedApiKey == true;
+    string maskedKey = ViewBag.MaskedApiKey as string ?? "";
+    string defaultPassword = ViewBag.DefaultPassword as string ?? "Sv@123456";
+    string emailDomain = ViewBag.EmailDomain as string ?? "ms.ictu.edu.vn";
+    string defaultDepartment = ViewBag.DefaultDepartment as string ?? "";
+    bool mustChangePassword = ViewBag.MustChangePassword is bool mcp ? mcp : true;
+    string duplicateMode = ViewBag.DuplicateMode as string ?? "update";
+
+    var previewRows = ViewBag.PreviewRows as List<ParsedStudentRow>;
+    var newClassNames = ViewBag.NewClassNames as List<string> ?? new List<string>();
+    bool importCompleted = ViewBag.ImportCompleted == true;
+    var provisioned = ViewBag.ProvisionedAccounts as List<ProvisionedStudentAccount> ?? new List<ProvisionedStudentAccount>();
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
+    <div>
+        <h2 class="text-primary fw-bold mb-0">
+            🤖 @Lang.T("AI Import Danh sách Lớp & Tự cấp Tài khoản Sinh viên", "AI Import Class Roster & Auto-Provision Student Accounts")
+        </h2>
+        <div class="small text-muted">
+            @Lang.T(
+                "Hỗ trợ .xlsx, .xls, .csv (kể cả file nhiều sheet và cột Họ đệm + Tên bị tách làm 2 cột). Tự động tạo Lớp mới và cấp tài khoản đăng nhập cho toàn bộ sinh viên.",
+                "Supports .xlsx, .xls, .csv (including multi-sheet files and split Last/First Name columns). Automatically creates new Classes and student login accounts."
+            )
+        </div>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <a asp-action="DownloadStudentTemplate" class="btn btn-outline-success btn-sm">
+            ⬇️ @Lang.T("Tải file mẫu (.xlsx)", "Download Template (.xlsx)")
+        </a>
+        @if (targetClass != null)
+        {
+            <a asp-action="Manage" asp-route-id="@targetClass.ClassId" class="btn btn-secondary btn-sm">
+                ← @Lang.T($"Quay lại lớp {targetClass.ClassCode}", $"Back to {targetClass.ClassCode}")
+            </a>
+        }
+        else
+        {
+            <a asp-action="Index" class="btn btn-secondary btn-sm">
+                ← @Lang.T("Quản lý Lớp học", "Manage Classes")
+            </a>
+        }
+    </div>
+</div>
+
+@if (targetClass != null)
+{
+    <div class="alert alert-info py-2 shadow-sm">
+        🏫 @Lang.T($"Đang import bổ sung cho lớp mặc định: ", "Importing with default fallback class: ")
+        <strong>@targetClass.ClassCode</strong>
+        <span class="small text-muted">(@Lang.T("nếu file có cột Lớp khác, hệ thống vẫn ưu tiên đọc đúng theo cột Lớp trong file", "if the file specifies other classes in its Class column, those will be used automatically"))</span>
+    </div>
+}
+
+@if (ViewBag.Error != null)
+{
+    <div class="alert alert-danger alert-dismissible fade show shadow-sm">
+        <strong>⚠️ @ViewBag.Error</strong>
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+
+@* ================= BƯỚC 1: FORM TẢI FILE EXCEL & CẤU HÌNH CẤP TÀI KHOẢN ================= *@
+<div class="card shadow-sm border-0 mb-4 bg-white">
+    <div class="card-body p-4">
+        <form asp-action="ParseStudentsExcel" method="post" enctype="multipart/form-data">
+            @if (targetClassId.HasValue)
+            {
+                <input type="hidden" name="targetClassId" value="@targetClassId.Value" />
+            }
+
+            <div class="row g-3 align-items-end mb-3">
+                <div class="col-lg-6">
+                    <label class="form-label fw-bold">📂 @Lang.T("Chọn file Excel danh sách sinh viên (.xlsx, .xls, .csv)", "Select Student Roster File (.xlsx, .xls, .csv)") <span class="text-danger">*</span></label>
+                    <input type="file" name="excelFile" accept=".xlsx,.xls,.csv" class="form-control" required />
+                </div>
+                <div class="col-md-4 col-lg-3">
+                    <label class="form-label fw-bold small">🔑 @Lang.T("Mật khẩu mặc định cấp cho SV mới", "Default Password for New Students")</label>
+                    <input type="text" name="defaultPassword" value="@defaultPassword" class="form-control" required />
+                </div>
+                <div class="col-md-8 col-lg-3">
+                    <button type="submit" class="btn btn-primary fw-semibold w-100 py-2">
+                        ✨ @Lang.T("Phân tích file & Xem trước", "Analyze & Preview")
+                    </button>
+                </div>
+            </div>
+
+            <div class="row g-3 mb-3">
+                <div class="col-md-4">
+                    <label class="form-label small fw-bold text-secondary mb-1">✉️ @Lang.T("Đuôi Email tự sinh (nếu file chưa có cột Email)", "Auto Email Domain (if missing in file)")</label>
+                    <div class="input-group input-group-sm">
+                        <span class="input-group-text">@@</span>
+                        <input type="text" name="emailDomain" value="@emailDomain" class="form-control" placeholder="ms.ictu.edu.vn" />
+                    </div>
+                    <div class="form-text">@Lang.T("VD: DTC255190001@ms.ictu.edu.vn (xóa trống nếu không tự tạo email)", "e.g. DTC255190001@ms.ictu.edu.vn (leave blank to skip)")</div>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label small fw-bold text-secondary mb-1">🏛️ @Lang.T("Khoa / Viện mặc định (nếu tạo lớp mới)", "Default Department (for new classes)")</label>
+                    <input type="text" name="defaultDepartment" value="@defaultDepartment" class="form-control form-control-sm" placeholder="@Lang.T("VD: Viện đào tạo quốc tế", "e.g. Faculty of IT")" />
+                </div>
+                <div class="col-md-4 d-flex flex-column justify-content-end">
+                    <div class="form-check mb-1">
+                        <input class="form-check-input" type="checkbox" name="mustChangePassword" id="mustChangePw" value="true" checked="@mustChangePassword" />
+                        <label class="form-check-label small fw-semibold" for="mustChangePw">
+                            @Lang.T("Yêu cầu SV đổi mật khẩu khi đăng nhập lần đầu", "Require password change on first login")
+                        </label>
+                    </div>
+                </div>
+            </div>
+
+            <details class="border-top pt-2">
+                <summary class="small fw-semibold text-secondary" style="cursor: pointer;">
+                    🤖 @Lang.T("Tùy chọn nâng cao: Dùng AI Gemini (tự động dùng chung API Key đã lưu, không bắt buộc)", "Advanced: Gemini AI Option (reuses saved API Key, optional)")
+                    @if (hasSavedKey)
+                    {
+                        <span class="badge bg-success ms-1">@Lang.T($"Đã lưu Key ({maskedKey})", $"Key Saved ({maskedKey})")</span>
+                    }
+                </summary>
+                <div class="row g-2 mt-2 align-items-center">
+                    <div class="col-md-7">
+                        <input type="password" name="geminiApiKey" class="form-control form-control-sm"
+                               placeholder="@(hasSavedKey ? Lang.T("Để trống để dùng Key đã lưu sẵn, hoặc dán Key mới để thay thế...", "Leave blank to use saved key, or paste a new key...") : Lang.T("Dán Gemini API Key (tùy chọn — để trống vẫn đọc nội bộ cực chuẩn)", "Paste Gemini API Key (optional — local parser works offline)"))" />
+                    </div>
+                    <div class="col-md-5">
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" name="saveApiKeyLocally" id="saveKeyStudentCb" value="true" checked />
+                            <label class="form-check-label small" for="saveKeyStudentCb">
+                                @Lang.T("Lưu API Key trên máy cục bộ (appsettings.Local.json)", "Save API Key locally (appsettings.Local.json)")
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </details>
+        </form>
+    </div>
+</div>
+
+@* ================= BƯỚC 2: BẢNG XEM TRƯỚC & CHỈNH SỬA TRƯỚC KHI CẤP TÀI KHOẢN ================= *@
+@if (previewRows != null && previewRows.Any())
+{
+    int newStuCnt = ViewBag.NewStudentCount is int nsc ? nsc : 0;
+    int existStuCnt = ViewBag.ExistingStudentCount is int esc ? esc : 0;
+
+    if (ViewBag.ParserInfo != null)
+    {
+        <div class="alert @(ViewBag.UsedAiModel == true ? "alert-primary" : "alert-info") shadow-sm">
+            <strong>@ViewBag.ParserInfo</strong>
+        </div>
+    }
+
+    <form asp-action="ConfirmImportStudents" method="post" class="card shadow-sm border-0 mb-4 bg-white">
+        <input type="hidden" name="targetClassId" value="@targetClassId" />
+        <input type="hidden" name="defaultDepartment" value="@defaultDepartment" />
+        <input type="hidden" name="mustChangePassword" value="@(mustChangePassword ? "true" : "false")" />
+
+        <div class="card-header bg-dark text-white d-flex flex-wrap justify-content-between align-items-center gap-2 py-3">
+            <div>
+                <h5 class="mb-0 fw-bold">📋 @Lang.T($"Bảng xem trước danh sách Sinh viên ({previewRows.Count} người)", $"Student Roster Preview ({previewRows.Count} students)")</h5>
+                <div class="d-flex flex-wrap gap-2 mt-1">
+                    <span class="badge bg-success">🆕 @Lang.T($"{newStuCnt} tài khoản sẽ tạo mới", $"{newStuCnt} new accounts")</span>
+                    @if (existStuCnt > 0)
+                    {
+                        <span class="badge bg-warning text-dark">🔄 @Lang.T($"{existStuCnt} SV đã có tài khoản", $"{existStuCnt} existing accounts")</span>
+                    }
+                    @if (newClassNames.Any())
+                    {
+                        <span class="badge bg-info text-dark">🏫 @Lang.T($"Tự động tạo {newClassNames.Count} lớp mới: {string.Join(", ", newClassNames)}", $"Auto-create {newClassNames.Count} new class(es): {string.Join(", ", newClassNames)}")</span>
+                    }
+                </div>
+            </div>
+
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                <div class="input-group input-group-sm" style="width: 215px;">
+                    <span class="input-group-text">🔑 @Lang.T("MK mới", "New PW")</span>
+                    <input type="text" name="defaultPassword" value="@defaultPassword" class="form-control fw-bold" required />
+                </div>
+                <button type="submit" class="btn btn-success fw-bold px-3">
+                    ✅ @Lang.T("Xác nhận Lưu Lớp & Cấp Tài Khoản", "Confirm Save & Create Accounts")
+                </button>
+            </div>
+        </div>
+
+        <div class="card-body border-bottom bg-light py-2">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <div class="d-flex flex-wrap align-items-center gap-3 small">
+                    <strong class="text-secondary">@Lang.T("Khi gặp Mã SV đã có tài khoản:", "For existing Student IDs:")</strong>
+                    <div class="form-check form-check-inline mb-0">
+                        <input class="form-check-input" type="radio" name="duplicateMode" id="dupUpdate" value="update" checked="@(duplicateMode == "update")" />
+                        <label class="form-check-label fw-semibold" for="dupUpdate">
+                            🔄 @Lang.T("Cập nhật Họ tên, Ngày sinh, Lớp, Email (giữ nguyên mật khẩu cũ)", "Update Name, DOB, Class, Email (keep existing password)")
+                        </label>
+                    </div>
+                    <div class="form-check form-check-inline mb-0">
+                        <input class="form-check-input" type="radio" name="duplicateMode" id="dupSkip" value="skip" checked="@(duplicateMode == "skip")" />
+                        <label class="form-check-label" for="dupSkip">
+                            ⏭️ @Lang.T("Bỏ qua SV đã có, chỉ tạo mới SV chưa có tài khoản", "Skip existing, create new accounts only")
+                        </label>
+                    </div>
+                </div>
+                <div class="small text-muted">
+                    ✏️ @Lang.T("Bạn có thể chỉnh sửa trực tiếp từng ô trong bảng trước khi bấm Xác nhận.", "You can edit any cell inline before confirming.")
+                </div>
+            </div>
+        </div>
+
+        <div class="table-responsive">
+            <table class="table table-bordered table-hover align-middle mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th class="text-center" style="width: 44px;">
+                            <input type="checkbox" class="form-check-input" id="selectAllStudents" checked onclick="toggleAllStudentRows(this)" />
+                        </th>
+                        <th style="width: 48px;">#</th>
+                        <th style="min-width: 145px;">@Lang.T("Mã SV / Tên ĐN", "Student ID / User")</th>
+                        <th style="min-width: 210px;">@Lang.T("Họ và tên", "Full Name")</th>
+                        <th style="min-width: 145px;">@Lang.T("Ngày sinh", "DOB")</th>
+                        <th style="min-width: 155px;">@Lang.T("Lớp học", "Class")</th>
+                        <th style="min-width: 225px;">@Lang.T("Email trường", "School Email")</th>
+                        <th style="min-width: 195px;">@Lang.T("Trạng thái đối chiếu", "Status")</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @for (int i = 0; i < previewRows.Count; i++)
+                    {
+                        var r = previewRows[i];
+                        bool isChecked = !r.HasError;
+                        string rowCls = r.HasError ? "table-danger" : (r.ExistingUserId.HasValue ? "table-warning bg-opacity-25" : "");
+                        <tr class="@rowCls">
+                            <td class="text-center">
+                                <input type="checkbox" class="form-check-input student-row-cb" name="selectedIndices" value="@i" checked="@isChecked" />
+                                <input type="hidden" name="rows[@i].Gender" value="@r.Gender" />
+                                <input type="hidden" name="rows[@i].Department" value="@r.Department" />
+                            </td>
+                            <td class="small text-muted">@(i + 1)</td>
+                            <td>
+                                <input type="text" name="rows[@i].StudentCode" value="@r.StudentCode" class="form-control form-control-sm fw-bold" required />
+                            </td>
+                            <td>
+                                <input type="text" name="rows[@i].FullName" value="@r.FullName" class="form-control form-control-sm" required />
+                            </td>
+                            <td>
+                                <input type="date" name="rows[@i].DateOfBirth" value="@(r.DateOfBirth?.ToString("yyyy-MM-dd"))" class="form-control form-control-sm" />
+                            </td>
+                            <td>
+                                <input type="text" name="rows[@i].ClassName" value="@r.ClassName" class="form-control form-control-sm fw-semibold text-primary" required />
+                                @if (!string.IsNullOrEmpty(r.NormalizedClassNote))
+                                {
+                                    <div class="small text-info mt-1" style="font-size: 0.72rem;">✨ @r.NormalizedClassNote</div>
+                                }
+                            </td>
+                            <td>
+                                <input type="text" name="rows[@i].Email" value="@r.Email" class="form-control form-control-sm" />
+                            </td>
+                            <td>
+                                <div class="d-flex flex-wrap gap-1">
+                                    @if (r.HasError)
+                                    {
+                                        <span class="badge bg-danger">⚠️ @r.WarningMessage</span>
+                                    }
+                                    else if (r.ExistingUserId.HasValue)
+                                    {
+                                        <span class="badge bg-warning text-dark">🔄 @Lang.T("Đã có TK", "Existing Account")</span>
+                                        if (!string.IsNullOrWhiteSpace(r.ExistingClassName) && !string.Equals(r.ExistingClassName, r.ClassName, StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            <span class="badge bg-secondary">@Lang.T($"Lớp cũ: {r.ExistingClassName}", $"Old: {r.ExistingClassName}")</span>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <span class="badge bg-success">🆕 @Lang.T("Cấp TK mới", "New Account")</span>
+                                    }
+                                    @if (r.IsNewClass && !string.IsNullOrWhiteSpace(r.ClassName))
+                                    {
+                                        <span class="badge bg-info text-dark">🏫 @Lang.T("Lớp mới", "New Class")</span>
+                                    }
+                                    @if (!r.HasError && !string.IsNullOrWhiteSpace(r.WarningMessage))
+                                    {
+                                        <span class="badge bg-danger">@r.WarningMessage</span>
+                                    }
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </form>
+}
+
+@* ================= BƯỚC 3: KẾT QUẢ CẤP TÀI KHOẢN & XUẤT FILE EXCEL ================= *@
+@if (importCompleted)
+{
+    int createdClasses = ViewBag.CreatedClassesCount is int cc ? cc : 0;
+    int createdAccounts = ViewBag.CreatedAccountsCount is int ca ? ca : 0;
+    int updatedAccounts = ViewBag.UpdatedAccountsCount is int ua ? ua : 0;
+    int skippedCount = ViewBag.SkippedCount is int sk ? sk : 0;
+
+    <div class="card shadow-sm border-success mb-4 bg-white">
+        <div class="card-header bg-success text-white d-flex flex-wrap justify-content-between align-items-center gap-2 py-3">
+            <div>
+                <h5 class="mb-0 fw-bold">🎉 @Lang.T("Đã lưu Lớp học & Cấp tài khoản Sinh viên thành công!", "Classes Saved & Student Accounts Provisioned!")</h5>
+                <div class="small opacity-90 mt-1">
+                    @Lang.T(
+                        $"Lớp mới tạo: {createdClasses} • Tài khoản cấp mới: {createdAccounts} • Cập nhật thông tin: {updatedAccounts} • Bỏ qua: {skippedCount}",
+                        $"New Classes: {createdClasses} • New Accounts: {createdAccounts} • Updated: {updatedAccounts} • Skipped: {skippedCount}"
+                    )
+                </div>
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+                @if (provisioned.Any())
+                {
+                    <form asp-action="ExportProvisionedAccounts" method="post" class="d-inline">
+                        <input type="hidden" name="provisionedJson" value="@ViewBag.ProvisionedJson" />
+                        <button type="submit" class="btn btn-light btn-sm fw-bold text-success">
+                            ⬇️ @Lang.T("Tải Excel danh sách tài khoản (.xlsx)", "Export Accounts Excel (.xlsx)")
+                        </button>
+                    </form>
+                }
+                <a asp-action="Index" class="btn btn-outline-light btn-sm fw-semibold">
+                    🏫 @Lang.T("Xem Quản lý Lớp học", "Go to Class Management")
+                </a>
+            </div>
+        </div>
+
+        <div class="table-responsive">
+            <table class="table table-bordered table-striped align-middle mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th style="width: 48px;">#</th>
+                        <th>@Lang.T("Mã SV / Tên đăng nhập", "Student ID / Username")</th>
+                        <th>@Lang.T("Họ và tên", "Full Name")</th>
+                        <th>@Lang.T("Ngày sinh", "DOB")</th>
+                        <th>@Lang.T("Lớp", "Class")</th>
+                        <th>@Lang.T("Email trường", "School Email")</th>
+                        <th>@Lang.T("Mật khẩu ban đầu", "Initial Password")</th>
+                        <th>@Lang.T("Kết quả", "Result")</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @for (int i = 0; i < provisioned.Count; i++)
+                    {
+                        var acc = provisioned[i];
+                        <tr>
+                            <td>@(i + 1)</td>
+                            <td><strong class="text-primary">@acc.Username</strong></td>
+                            <td class="fw-semibold">@acc.FullName</td>
+                            <td>@(acc.DateOfBirth ?? "-")</td>
+                            <td><span class="badge bg-primary">@acc.ClassName</span></td>
+                            <td class="small">@(acc.Email ?? "-")</td>
+                            <td>
+                                @if (acc.ActionStatus == "Created")
+                                {
+                                    <code class="fw-bold text-danger">@acc.InitialPassword</code>
+                                }
+                                else
+                                {
+                                    <span class="small text-muted">@acc.InitialPassword</span>
+                                }
+                            </td>
+                            <td>
+                                @if (acc.ActionStatus == "Created")
+                                {
+                                    <span class="badge bg-success">✅ @Lang.T("Đã tạo tài khoản mới", "Created")</span>
+                                }
+                                else if (acc.ActionStatus == "Updated")
+                                {
+                                    <span class="badge bg-info text-dark">🔄 @Lang.T("Đã cập nhật thông tin", "Updated")</span>
+                                }
+                                else
+                                {
+                                    <span class="badge bg-secondary">⏭️ @Lang.T("Đã bỏ qua", "Skipped")</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+
+@section Scripts {
+    <script>
+        function toggleAllStudentRows(master) {
+            document.querySelectorAll('.student-row-cb').forEach(cb => {
+                cb.checked = master.checked;
+            });
+        }
+    </script>
+}

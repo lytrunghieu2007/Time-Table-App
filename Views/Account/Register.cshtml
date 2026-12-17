@@ -1,46 +1,108 @@
-@model TimetableApp.Models.User
-
 @{
     ViewData["Title"] = Lang.T("Đăng ký tài khoản Sinh viên", "Student Registration");
+    var classes = ViewBag.Classes as List<TimetableApp.Models.SchoolClass> ?? new List<TimetableApp.Models.SchoolClass>();
+    int? selectedClassId = ViewBag.ClassId as int?;
 }
 
-<div class="row justify-content-center mt-4">
-    <div class="col-md-5">
-        <div class="card shadow-sm">
+<div class="row justify-content-center mt-3">
+    <div class="col-md-7 col-lg-6">
+        <div class="card shadow-sm border-0">
             <div class="card-body p-4">
-                <h3 class="text-center text-success mb-3">@Lang.T("Đăng ký tài khoản Sinh viên", "Student Registration")</h3>
+                <h3 class="text-center text-success fw-bold mb-1">@Lang.T("Đăng ký tài khoản Sinh viên", "Student Registration")</h3>
+                <p class="text-center text-muted small mb-3">
+                    @Lang.T("Dành cho Sinh viên — Giảng viên sẽ được Admin cấp tài khoản trực tiếp.", "For Students — Lecturers receive accounts directly from Admin.")
+                </p>
 
                 @if (ViewBag.Error != null)
                 {
                     <div class="alert alert-danger">@ViewBag.Error</div>
                 }
 
-                <form asp-action="Register" method="post">
-                    <div class="mb-3">
-                        <label class="form-label fw-bold">@Lang.T("Tên đăng nhập (Mã SV)", "Username (Student ID)")</label>
-                        <input asp-for="Username" class="form-control" placeholder="@Lang.T("VD: sv001", "e.g. sv001")" required />
+                @if (!classes.Any())
+                {
+                    <div class="alert alert-warning">
+                        @Lang.T("Hiện chưa có danh sách lớp học nào. Vui lòng liên hệ Admin tạo lớp trước!", "No classes available yet. Please ask Admin to create classes first!")
+                    </div>
+                }
+
+                <form asp-action="Register" method="post" id="registerForm">
+                    <div class="row">
+                        <div class="col-md-7 mb-3">
+                            <label class="form-label fw-bold">@Lang.T("Họ và tên", "Full Name") <span class="text-danger">*</span></label>
+                            <input name="fullName" value="@ViewBag.FullName" class="form-control" placeholder="@Lang.T("VD: Nguyễn Văn A", "e.g. Nguyen Van A")" required />
+                        </div>
+
+                        <div class="col-md-5 mb-3">
+                            <label class="form-label fw-bold">@Lang.T("Giới tính", "Gender") <span class="text-danger">*</span></label>
+                            <select name="gender" class="form-select">
+                                <option value="Nam" selected="@((ViewBag.Gender as string) == "Nam")">@Lang.T("Nam", "Male")</option>
+                                <option value="Nữ" selected="@((ViewBag.Gender as string) == "Nữ")">@Lang.T("Nữ", "Female")</option>
+                                <option value="Khác" selected="@((ViewBag.Gender as string) == "Khác")">@Lang.T("Khác", "Other")</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="row">
+                        <div class="col-md-5 mb-3">
+                            <label class="form-label fw-bold">@Lang.T("Ngày tháng năm sinh", "Date of Birth") <span class="text-danger">*</span></label>
+                            <input name="dateOfBirth" value="@ViewBag.DateOfBirth" type="date" class="form-control" required />
+                        </div>
+
+                        <div class="col-md-7 mb-3">
+                            <label class="form-label fw-bold">@Lang.T("Email của trường", "School Email") <span class="text-danger">*</span></label>
+                            <input name="schoolEmail" value="@ViewBag.SchoolEmail" type="email" class="form-control" placeholder="sv001@school.edu.vn" required />
+                        </div>
                     </div>
 
                     <div class="mb-3">
-                        <label class="form-label fw-bold">@Lang.T("Lớp học", "Class")</label>
-                        <input asp-for="ClassName" list="classSuggestions" class="form-control" placeholder="@Lang.T("Chọn hoặc nhập tên lớp (VD: CNTT-K21)", "Select or enter your class (e.g. CNTT-K21)")" required />
-                        <datalist id="classSuggestions">
-                            @if (ViewBag.ExistingClasses != null)
+                        <label class="form-label fw-bold">@Lang.T("Tên đăng nhập (Mã sinh viên)", "Username (Student ID)") <span class="text-danger">*</span></label>
+                        <input name="username" value="@ViewBag.Username" class="form-control" placeholder="@Lang.T("VD: SV24001", "e.g. SV24001")" required />
+                    </div>
+
+                    @* CHỌN LỚP TÍCH HỢP TÌM KIẾM NHANH *@
+                    <div class="card bg-light border-0 p-3 mb-3">
+                        <label class="form-label fw-bold text-primary mb-1">
+                            🏫 @Lang.T("Chọn Lớp học (Tích hợp tìm kiếm nhanh)", "Select Class (Quick Search)") <span class="text-danger">*</span>
+                        </label>
+                        <input type="text" id="classSearchBox" class="form-control form-control-sm mb-2"
+                               placeholder="@Lang.T("🔍 Gõ tên lớp để lọc nhanh (VD: KTPM, CNTT...)", "🔍 Type to filter classes...")"
+                               oninput="filterClassOptions()" />
+                        <select name="classId" id="classSelect" class="form-select" size="4" required>
+                            @foreach (var cls in classes)
                             {
-                                foreach (string cls in ViewBag.ExistingClasses)
-                                {
-                                    <option value="@cls"></option>
-                                }
+                                <option value="@cls.ClassId" selected="@(selectedClassId == cls.ClassId)">
+                                    @cls.ClassCode @(string.IsNullOrWhiteSpace(cls.Department) ? "" : $"— {cls.Department}")
+                                </option>
                             }
-                        </datalist>
+                        </select>
+                        <div class="form-text">@Lang.T("Danh sách lớp do Admin nhà trường khởi tạo sẵn.", "Class list is pre-configured by school Admin.")</div>
                     </div>
 
-                    <div class="mb-3">
-                        <label class="form-label fw-bold">@Lang.T("Mật khẩu", "Password")</label>
-                        <input asp-for="Password" type="password" class="form-control" required />
+                    @* MẬT KHẨU 2 LẦN XÁC MINH + NÚT CON MẮT + VIẾT HOA KHÔNG DẤU *@
+                    <div class="row">
+                        <div class="col-md-6 mb-3">
+                            <label class="form-label fw-bold">@Lang.T("Mật khẩu", "Password") <span class="text-danger">*</span></label>
+                            <div class="input-group">
+                                <input name="password" id="regPassword" type="password" class="form-control" required />
+                                <button type="button" class="btn btn-outline-secondary" onclick="togglePw('regPassword', this)">👁️</button>
+                            </div>
+                        </div>
+
+                        <div class="col-md-6 mb-3">
+                            <label class="form-label fw-bold">@Lang.T("Xác nhận mật khẩu", "Confirm Password") <span class="text-danger">*</span></label>
+                            <div class="input-group">
+                                <input name="confirmPassword" id="regConfirmPassword" type="password" class="form-control" required />
+                                <button type="button" class="btn btn-outline-secondary" onclick="togglePw('regConfirmPassword', this)">👁️</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="alert alert-info py-2 small mb-3">
+                        🔒 @Lang.T("Yêu cầu mật khẩu: tối thiểu 6 ký tự, có ít nhất 1 chữ IN HOA (A-Z), KHÔNG dấu tiếng Việt và không khoảng trắng (VD: Sv2026@).", "Password rule: min 6 chars, at least 1 UPPERCASE (A-Z), no accents/spaces (e.g. Sv2026@).")
                     </div>
 
-                    <button type="submit" class="btn btn-success w-100">@Lang.T("Đăng ký", "Register")</button>
+                    <button type="submit" class="btn btn-success w-100 fw-semibold" disabled="@(!classes.Any())">
+                        @Lang.T("Đăng ký tài khoản", "Register Account")
+                    </button>
                 </form>
 
                 <div class="text-center mt-3">
@@ -52,3 +114,28 @@
         </div>
     </div>
 </div>
+
+@section Scripts {
+    <script>
+        function togglePw(inputId, btn) {
+            const el = document.getElementById(inputId);
+            if (!el) return;
+            el.type = el.type === 'password' ? 'text' : 'password';
+            btn.textContent = el.type === 'password' ? '👁️' : '🙈';
+        }
+
+        function filterClassOptions() {
+            const keyword = document.getElementById('classSearchBox').value.trim().toLowerCase();
+            const select = document.getElementById('classSelect');
+            let firstVisible = null;
+            for (const opt of select.options) {
+                const match = opt.text.toLowerCase().includes(keyword);
+                opt.style.display = match ? '' : 'none';
+                if (match && !firstVisible) firstVisible = opt;
+            }
+            if (firstVisible && select.selectedOptions.length === 0) {
+                firstVisible.selected = true;
+            }
+        }
+    </script>
+}

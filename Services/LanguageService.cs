@@ -24,7 +24,7 @@ namespace TimetableApp.Services
 
         public string DayName(int dayOfWeek)
         {
-            if (!IsEnglish) return $"Thứ {dayOfWeek}";
+            if (!IsEnglish) return dayOfWeek == 8 ? "Chủ nhật" : $"Thứ {dayOfWeek}";
             return dayOfWeek switch
             {
                 2 => "Monday",

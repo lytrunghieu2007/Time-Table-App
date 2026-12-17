@@ -1,0 +1,374 @@
+@using TimetableApp.Services
+@{
+    ViewData["Title"] = Lang.T("Import Excel Lịch học thông minh", "Smart Excel Schedule Import");
+    var previewRows = ViewBag.PreviewRows as List<ParsedScheduleRow>;
+    var headers = ViewBag.DetectedHeaders as List<string> ?? new List<string>();
+    var colMap = ViewBag.ColumnMap as ExcelColumnMap ?? new ExcelColumnMap();
+    int rawRowCount = ViewBag.RawRowCount is int rc ? rc : 0;
+    var rawSample = ViewBag.RawPreviewSample as List<List<string>> ?? new List<List<string>>();
+
+    var newClasses = ViewBag.NewClasses as List<string> ?? new List<string>();
+    var newSubjects = ViewBag.NewSubjects as List<string> ?? new List<string>();
+    var newTeachers = ViewBag.NewTeachers as List<string> ?? new List<string>();
+    var newRooms = ViewBag.NewRooms as List<string> ?? new List<string>();
+    int conflictCount = ViewBag.ConflictRowCount is int cc ? cc : 0;
+    int readyCount = ViewBag.ReadyRowCount is int rdc ? rdc : 0;
+    bool hasSavedKey = ViewBag.HasSavedApiKey == true;
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
+    <div>
+        <h2 class="text-primary mb-0">📊 @Lang.T("Import Lịch học từ File Excel (Chạy ngay trên Localhost)", "Smart Excel Schedule Importer")</h2>
+        <div class="small text-muted">
+            @Lang.T(
+                "Hỗ trợ .xlsx, .xls, .csv — tự động phát hiện trùng lịch (Lớp / Giảng viên / Phòng) và tự thêm mới danh mục.",
+                "Supports .xlsx, .xls, .csv — automatically detects Class/Lecturer/Room conflicts and creates new records."
+            )
+        </div>
+    </div>
+    <div class="d-flex gap-2 align-items-center">
+        @if (hasSavedKey)
+        {
+            <span class="badge bg-success-subtle text-success border border-success py-2 px-2">
+                🔑 @Lang.T($"Đã lưu Gemini Key ({ViewBag.MaskedApiKey})", $"Gemini Key Saved ({ViewBag.MaskedApiKey})")
+            </span>
+        }
+        <a asp-action="DownloadTemplate" class="btn btn-outline-success btn-sm fw-semibold">
+            📥 @Lang.T("Tải file Excel mẫu (.xlsx)", "Download Sample Excel (.xlsx)")
+        </a>
+    </div>
+</div>
+
+@if (TempData["Success"] != null)
+{
+    <div class="alert alert-success alert-dismissible fade show">
+        @TempData["Success"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+@if (TempData["Error"] != null)
+{
+    <div class="alert alert-danger alert-dismissible fade show">
+        @TempData["Error"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+@if (ViewBag.Error != null)
+{
+    <div class="alert alert-danger">@ViewBag.Error</div>
+}
+
+<div class="card shadow-sm border-0 p-4 mb-4 bg-white">
+    <form asp-action="Preview" method="post" enctype="multipart/form-data">
+        <div class="row g-3 align-items-end">
+            <div class="col-md-8">
+                <label class="form-label fw-bold">
+                    @Lang.T("Chọn file Excel lịch học (.xlsx, .xls, .csv)", "Select Schedule File (.xlsx, .xls, .csv)") <span class="text-danger">*</span>
+                </label>
+                <input type="file" name="excelFile" accept=".xlsx,.xls,.csv" class="form-control" required />
+            </div>
+            <div class="col-md-4">
+                <button type="submit" class="btn btn-primary w-100 fw-semibold">
+                    ✨ @Lang.T("Đọc file & Kiểm tra trùng lịch", "Read File & Check Conflicts")
+                </button>
+            </div>
+        </div>
+
+        <div class="mt-3">
+            <a class="small text-decoration-none text-secondary fw-semibold" data-bs-toggle="collapse" href="#aiKeyCollapse" role="button">
+                🤖 @Lang.T("Cài đặt AI Gemini & Quy đổi tên lớp (nhấn để mở) ▾", "Gemini AI & Class Alias Settings ▾")
+            </a>
+            <div class="collapse mt-2" id="aiKeyCollapse">
+                <div class="card card-body bg-light border-0 py-3">
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label class="form-label small fw-bold mb-1">
+                                Gemini API Key (@Lang.T("hỗ trợ mã mới AQ.... và mã cũ AIza...", "supports AQ.... & AIza..."))
+                            </label>
+                            <input type="password" name="apiKey" class="form-control form-control-sm"
+                                   placeholder="@(hasSavedKey ? Lang.T("Đã lưu sẵn Key trên máy (để trống để dùng Key đã lưu)", "Using saved key (leave blank to keep)") : "AQ.Ab8... hoặc AIza...")" />
+                            <div class="form-check mt-1">
+                                <input class="form-check-input" type="checkbox" name="saveApiKey" value="true" id="saveKeyCheck" checked />
+                                <label class="form-check-label small text-secondary" for="saveKeyCheck">
+                                    @Lang.T("Lưu lại Key trên máy này (appsettings.Local.json — không bị đẩy lên Git)", "Save key locally on this PC (git-ignored)")
+                                </label>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-bold mb-1">🔗 @Lang.T("Quy đổi tên lớp viết tắt bổ sung (tùy chọn)", "Custom Class Aliases (optional)")</label>
+                            <input type="text" name="aliasRules" value="@ViewBag.AliasRules" class="form-control form-control-sm"
+                                   placeholder="VD: KTPM K24 KNU = KTPM.KNU K24A; CNTT K23 QT = CNTT.QT K23A" />
+                            <div class="form-text">@Lang.T("Hệ thống đã tự chuẩn hóa các biến thể như KTPM K24 KNU → KTPM.KNU K24A.", "Auto-normalizes variants like KTPM K24 KNU → KTPM.KNU K24A.")</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </form>
+
+    @if (hasSavedKey)
+    {
+        <form asp-action="SaveApiKey" method="post" class="mt-2">
+            <input type="hidden" name="apiKey" value="" />
+            <button type="submit" class="btn btn-link btn-sm text-danger p-0 text-decoration-none">
+                🗑️ @Lang.T("Xóa Gemini API Key đang lưu trên máy", "Remove saved Gemini API Key")
+            </button>
+        </form>
+    }
+</div>
+
+@if (previewRows != null)
+{
+    <div class="alert @(ViewBag.UsedAiModel == true ? "alert-success" : "alert-info")">
+        <strong>@ViewBag.ParserInfo</strong>
+    </div>
+
+    @* TỔNG HỢP DANH MỤC MỚI & CẢNH BÁO TRÙNG LỊCH *@
+    <div class="row g-2 mb-3">
+        <div class="col-6 col-md-3">
+            <div class="card border-success border-opacity-50 bg-white p-2 h-100">
+                <div class="small fw-bold text-success">🏫 @Lang.T("Lớp mới", "New Classes"): @newClasses.Count</div>
+                <div class="small text-muted mt-1">@(newClasses.Any() ? string.Join(", ", newClasses) : "-")</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="card border-primary border-opacity-50 bg-white p-2 h-100">
+                <div class="small fw-bold text-primary">👨‍🏫 @Lang.T("Giảng viên mới", "New Lecturers"): @newTeachers.Count</div>
+                <div class="small text-muted mt-1">@(newTeachers.Any() ? string.Join(", ", newTeachers) : "-")</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="card border-info border-opacity-50 bg-white p-2 h-100">
+                <div class="small fw-bold text-info-emphasis">📚 @Lang.T("Môn học mới", "New Subjects"): @newSubjects.Count</div>
+                <div class="small text-muted mt-1">@(newSubjects.Any() ? string.Join(", ", newSubjects) : "-")</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="card @(conflictCount > 0 ? "border-danger bg-danger-subtle" : "border-warning border-opacity-50 bg-white") p-2 h-100">
+                <div class="small fw-bold @(conflictCount > 0 ? "text-danger" : "text-warning-emphasis")">
+                    ⚠️ @Lang.T("Buổi bị trùng lịch", "Conflicting Rows"): @conflictCount / @previewRows.Count
+                </div>
+                <div class="small text-muted mt-1">
+                    @Lang.T($"Hợp lệ ngay: {readyCount} • Phòng mới: {newRooms.Count}", $"Ready: {readyCount} • New rooms: {newRooms.Count}")
+                </div>
+            </div>
+        </div>
+    </div>
+
+    @* KHUNG ÁNH XẠ CỘT LINH HOẠT *@
+    @if (headers.Any() && ViewBag.UsedAiModel != true)
+    {
+        <div class="card shadow-sm border-0 mb-4 bg-white">
+            <div class="card-header bg-light py-2">
+                <strong class="small text-primary">🔧 @Lang.T("Ánh xạ cột tự động (Chỉnh lại nếu tên cột file trường bạn bị lệch)", "Column Mapping")</strong>
+            </div>
+            <div class="card-body py-3">
+                <form asp-action="Remap" method="post" class="row g-2 align-items-end">
+                    <input type="hidden" name="serializedRawTable" value="@ViewBag.SerializedRawTable" />
+                    <input type="hidden" name="aliasRules" value="@ViewBag.AliasRules" />
+
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Dòng tiêu đề (0=D1)", "Header Row")</label>
+                        <input type="number" name="HeaderRowIndex" value="@colMap.HeaderRowIndex" min="0" max="@Math.Max(0, rawRowCount - 2)" class="form-control form-control-sm" />
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Cột Lớp *", "Class *")</label>
+                        <select name="ColClass" class="form-select form-select-sm">
+                            <option value="-1">-- @Lang.T("Không có", "None") --</option>
+                            @for (int i = 0; i < headers.Count; i++) { <option value="@i" selected="@(colMap.ColClass == i)">@headers[i]</option> }
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Cột Tên môn *", "Subject *")</label>
+                        <select name="ColSubject" class="form-select form-select-sm">
+                            <option value="-1">-- @Lang.T("Không có", "None") --</option>
+                            @for (int i = 0; i < headers.Count; i++) { <option value="@i" selected="@(colMap.ColSubject == i)">@headers[i]</option> }
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Cột Giảng viên", "Lecturer")</label>
+                        <select name="ColTeacher" class="form-select form-select-sm">
+                            <option value="-1">-- @Lang.T("Không có", "None") --</option>
+                            @for (int i = 0; i < headers.Count; i++) { <option value="@i" selected="@(colMap.ColTeacher == i)">@headers[i]</option> }
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Cột Phòng", "Room")</label>
+                        <select name="ColRoom" class="form-select form-select-sm">
+                            <option value="-1">-- @Lang.T("Chưa xếp phòng", "TBD") --</option>
+                            @for (int i = 0; i < headers.Count; i++) { <option value="@i" selected="@(colMap.ColRoom == i)">@headers[i]</option> }
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Cột Thứ", "Day")</label>
+                        <select name="ColDay" class="form-select form-select-sm">
+                            <option value="-1">-- @Lang.T("Mặc định T2", "Default Mon") --</option>
+                            @for (int i = 0; i < headers.Count; i++) { <option value="@i" selected="@(colMap.ColDay == i)">@headers[i]</option> }
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Cột Tiết", "Periods")</label>
+                        <select name="ColPeriod" class="form-select form-select-sm">
+                            <option value="-1">-- @Lang.T("Không có", "None") --</option>
+                            @for (int i = 0; i < headers.Count; i++) { <option value="@i" selected="@(colMap.ColPeriod == i)">@headers[i]</option> }
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Cột Số TC", "Credits")</label>
+                        <select name="ColCredits" class="form-select form-select-sm">
+                            <option value="-1">-- @Lang.T("Mặc định 3", "Default 3") --</option>
+                            @for (int i = 0; i < headers.Count; i++) { <option value="@i" selected="@(colMap.ColCredits == i)">@headers[i]</option> }
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Cột Ngày học", "Study Date")</label>
+                        <select name="ColStudyDate" class="form-select form-select-sm">
+                            <option value="-1">-- @Lang.T("Không có", "None") --</option>
+                            @for (int i = 0; i < headers.Count; i++) { <option value="@i" selected="@(colMap.ColStudyDate == i)">@headers[i]</option> }
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <button type="submit" class="btn btn-outline-primary btn-sm w-100 fw-semibold">
+                            🔄 @Lang.T("Cập nhật bảng xem trước", "Apply Column Mapping")
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    }
+
+    <div class="card shadow-sm border-0 bg-white">
+        <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center">
+            <span class="fw-bold">@Lang.T("Bảng xem trước dữ liệu đã nhận diện", "Parsed Schedule Preview") (@previewRows.Count)</span>
+            <span class="small">✅ @readyCount | ⚠️ @conflictCount</span>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-bordered table-hover align-middle mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th>#</th>
+                        <th>@Lang.T("Lớp", "Class")</th>
+                        <th>@Lang.T("Môn học", "Subject")</th>
+                        <th>@Lang.T("Giảng viên", "Lecturer")</th>
+                        <th>@Lang.T("Phòng", "Room")</th>
+                        <th>@Lang.T("Thứ & Tiết", "Day & Periods")</th>
+                        <th>@Lang.T("Ngày học", "Date")</th>
+                        <th>@Lang.T("Kiểm tra trùng lịch", "Conflict Check")</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var r in previewRows)
+                    {
+                        var rowCls = r.HasError ? "table-danger" : (!string.IsNullOrEmpty(r.WarningMessage) ? "table-warning" : "");
+                        <tr class="@rowCls">
+                            <td>@r.RowIndex</td>
+                            <td>
+                                <span class="badge bg-primary">@r.ClassName</span>
+                                @if (r.IsNewClass)
+                                {
+                                    <span class="badge bg-success-subtle text-success border border-success" style="font-size: 0.65rem;">+ Mới</span>
+                                }
+                                @if (!string.IsNullOrEmpty(r.NormalizedClassNote))
+                                {
+                                    <div class="text-info-emphasis mt-1" style="font-size: 0.7rem;">🔗 @r.NormalizedClassNote</div>
+                                }
+                            </td>
+                            <td>
+                                <strong>@r.SubjectName</strong>
+                                @if (r.IsNewSubject)
+                                {
+                                    <span class="badge bg-info-subtle text-info-emphasis border border-info ms-1" style="font-size: 0.65rem;">+ Mới</span>
+                                }
+                            </td>
+                            <td>
+                                @(string.IsNullOrWhiteSpace(r.TeacherName) ? "-" : r.TeacherName)
+                                @if (r.IsNewTeacher)
+                                {
+                                    <span class="badge bg-primary-subtle text-primary border border-primary ms-1" style="font-size: 0.65rem;">+ Mới</span>
+                                }
+                            </td>
+                            <td>
+                                <span class="badge bg-success">@r.RoomName</span>
+                                @if (r.IsNewRoom)
+                                {
+                                    <span class="badge bg-warning-subtle text-warning-emphasis border border-warning ms-1" style="font-size: 0.65rem;">+ Mới</span>
+                                }
+                            </td>
+                            <td>@Lang.DayName(r.DayOfWeek) — <span class="badge bg-dark">@Lang.T("Tiết", "P") @r.StartPeriod → @r.EndPeriod</span></td>
+                            <td class="small">
+                                @if (r.StartDate.HasValue && r.EndDate.HasValue && r.StartDate.Value.Date == r.EndDate.Value.Date)
+                                {
+                                    <strong>@r.StartDate.Value.ToString("dd/MM/yyyy")</strong>
+                                }
+                                else
+                                {
+                                    @(r.StartDate?.ToString("dd/MM/yyyy") ?? Lang.T("Mọi tuần", "Every week"))
+                                    @(r.EndDate.HasValue ? $" → {r.EndDate:dd/MM/yyyy}" : "")
+                                }
+                            </td>
+                            <td class="small">
+                                @if (r.HasError)
+                                {
+                                    <span class="text-danger fw-bold">❌ @r.WarningMessage</span>
+                                }
+                                else if (!string.IsNullOrEmpty(r.WarningMessage))
+                                {
+                                    <span class="text-danger fw-semibold">⚠️ @r.WarningMessage</span>
+                                }
+                                else
+                                {
+                                    <span class="text-success fw-semibold">✅ @Lang.T("Hợp lệ", "Ready")</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <div class="card-footer bg-light p-3">
+            <form asp-action="ConfirmImport" method="post">
+                <input type="hidden" name="serializedRows" value="@ViewBag.SerializedRows" />
+
+                <div class="row g-3 align-items-center">
+                    <div class="col-lg-8">
+                        <div class="small fw-bold text-dark mb-1">⚙️ @Lang.T("Cách xử lý các buổi bị trùng với lịch đang có trên Thời khóa biểu:", "How to handle rows conflicting with existing timetable:")</div>
+                        <div class="d-flex flex-wrap gap-3">
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="conflictMode" id="modeSkip" value="skip" checked />
+                                <label class="form-check-label small fw-semibold text-success" for="modeSkip">
+                                    @Lang.T("Bỏ qua buổi bị trùng (Không tạo trùng lịch)", "Skip conflicting rows (No duplicates)")
+                                </label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="conflictMode" id="modeOverwrite" value="overwrite" />
+                                <label class="form-check-label small fw-semibold text-primary" for="modeOverwrite">
+                                    @Lang.T("Ghi đè lịch cũ bằng lịch từ file Excel mới", "Overwrite old schedules with Excel")
+                                </label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="conflictMode" id="modeKeep" value="keep" />
+                                <label class="form-check-label small text-muted" for="modeKeep">
+                                    @Lang.T("Vẫn nhập tất cả", "Keep all anyway")
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="form-check mt-2">
+                            <input class="form-check-input" type="checkbox" name="autoCreateTeacherAccounts" value="true" id="autoAccCheck" checked />
+                            <label class="form-check-label small" for="autoAccCheck">
+                                @Lang.T("Tự tạo tài khoản đăng nhập cho Giảng viên mới (MK: Gv@123456)", "Auto-create login accounts for new Lecturers (PW: Gv@123456)")
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="col-lg-4 d-flex justify-content-lg-end gap-2">
+                        <a asp-action="Index" class="btn btn-secondary">@Lang.T("Hủy", "Cancel")</a>
+                        <button type="submit" class="btn btn-success fw-semibold px-4" disabled="@(!previewRows.Any(x => !x.HasError))">
+                            ✅ @Lang.T("Xác nhận lưu Thời khóa biểu", "Confirm & Save")
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+}

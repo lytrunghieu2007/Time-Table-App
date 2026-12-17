@@ -5,12 +5,11 @@
     var existingClasses = ViewBag.ExistingClasses as List<string> ?? new List<string>();
 }
 
-<h2 class="mt-3">@Lang.T("Chỉnh sửa lịch học", "Edit Schedule")</h2>
-<hr />
-
-<div class="row">
-    <div class="col-md-8 col-lg-7">
-        <form asp-action="Edit" method="post" id="scheduleForm">
+<div class="row justify-content-center">
+    <div class="col-lg-10 col-xl-8">
+        <h2 class="mt-3 fw-bold text-primary">@Lang.T("Chỉnh sửa lịch học", "Edit Schedule")</h2>
+        <hr />
+        <form asp-action="Edit" method="post" id="scheduleForm" class="card shadow-sm border-0 p-4 bg-white">
             <input type="hidden" asp-for="ScheduleId" />
             <div asp-validation-summary="All" class="text-danger fw-bold mb-3"></div>
 
@@ -59,6 +58,7 @@
                         <option value="5">@Lang.DayName(5)</option>
                         <option value="6">@Lang.DayName(6)</option>
                         <option value="7">@Lang.DayName(7)</option>
+                        <option value="8">@Lang.DayName(8)</option>
                     </select>
                 </div>
 
@@ -77,6 +77,7 @@
                         <button type="button" class="btn btn-outline-primary" onclick="setPeriodRange(1, 5)">@Lang.T("Sáng: Tiết 1 → 5", "Morning: P1 → P5")</button>
                         <button type="button" class="btn btn-outline-info text-dark" onclick="setPeriodRange(6, 9)">@Lang.T("Chiều: Tiết 6 → 9", "Afternoon: P6 → P9")</button>
                         <button type="button" class="btn btn-outline-info text-dark" onclick="setPeriodRange(6, 10)">@Lang.T("Chiều: Tiết 6 → 10", "Afternoon: P6 → P10")</button>
+                        <button type="button" class="btn btn-outline-dark" onclick="setPeriodRange(11, 13)">@Lang.T("Tối: Tiết 11 → 13", "Evening: P11 → P13")</button>
                     </div>
                 </div>
 

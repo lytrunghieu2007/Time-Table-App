@@ -4,42 +4,70 @@
     ViewData["Title"] = Lang.T("Môn học", "Subjects");
 }
 
-<div class="d-flex justify-content-between align-items-center mt-3 mb-3">
-    <h2 class="text-primary mb-0">@Lang.T("Danh sách Môn học", "Subjects")</h2>
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
+    <div>
+        <h2 class="text-primary mb-0">📚 @Lang.T("Danh sách Môn học & Giảng viên giảng dạy", "Subjects & Assigned Lecturers")</h2>
+        <div class="small text-muted">
+            @Lang.T("Admin phân công giảng viên phụ trách từng môn để tự động lọc đúng môn khi giảng viên đăng ký dạy bù.", "Assign lecturers to each subject so makeup requests filter automatically by their assigned subjects.")
+        </div>
+    </div>
     @if (User.IsInRole("Admin"))
     {
         <a asp-action="Create" class="btn btn-primary">@Lang.T("+ Thêm môn học", "+ Add Subject")</a>
     }
 </div>
 
-<table class="table table-bordered table-striped align-middle">
-    <thead class="table-dark">
-        <tr>
-            <th>@Lang.T("Mã môn", "Subject Code")</th>
-            <th>@Lang.T("Tên môn học", "Subject Name")</th>
-            <th>@Lang.T("Số tín chỉ", "Credits")</th>
-            @if (User.IsInRole("Admin"))
-            {
-                <th style="width: 210px;">@Lang.T("Hành động", "Actions")</th>
-            }
-        </tr>
-    </thead>
-    <tbody>
-        @foreach (var item in Model)
-        {
+<div class="table-responsive">
+    <table class="table table-bordered table-striped align-middle bg-white">
+        <thead class="table-dark">
             <tr>
-                <td><strong>@item.SubjectCode</strong></td>
-                <td>@item.SubjectName</td>
-                <td>@item.Credits</td>
-                @if (User.IsInRole("Admin"))
-                {
-                    <td class="d-flex gap-1">
-                        <a asp-action="Edit" asp-route-id="@item.SubjectId" class="btn btn-warning btn-sm">@Lang.T("Sửa", "Edit")</a>
-                        <a asp-action="Details" asp-route-id="@item.SubjectId" class="btn btn-info btn-sm text-dark">@Lang.T("Chi tiết", "Details")</a>
-                        <a asp-action="Delete" asp-route-id="@item.SubjectId" class="btn btn-danger btn-sm">@Lang.T("Xóa", "Delete")</a>
-                    </td>
-                }
+                <th style="width: 110px;">@Lang.T("Mã môn", "Code")</th>
+                <th>@Lang.T("Tên môn học", "Subject Name")</th>
+                <th class="text-center" style="width: 90px;">@Lang.T("Số TC", "Credits")</th>
+                <th>@Lang.T("Giảng viên giảng dạy", "Assigned Lecturers")</th>
+                <th style="width: 220px;">@Lang.T("Hành động", "Actions")</th>
             </tr>
-        }
-    </tbody>
-</table>
+        </thead>
+        <tbody>
+            @foreach (var item in Model)
+            {
+                var teachers = item.TeacherSubjects
+                    .Where(ts => ts.Teacher != null)
+                    .Select(ts => ts.Teacher!)
+                    .OrderBy(t => t.FullName)
+                    .ToList();
+
+                <tr>
+                    <td><strong>@item.SubjectCode</strong></td>
+                    <td><strong>@item.SubjectName</strong></td>
+                    <td class="text-center"><span class="badge bg-secondary">@item.Credits</span></td>
+                    <td>
+                        @if (teachers.Any())
+                        {
+                            <div class="d-flex flex-wrap gap-1">
+                                @foreach (var t in teachers)
+                                {
+                                    <span class="badge bg-info text-dark">👨‍🏫 @t.FullName</span>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <span class="text-muted small fst-italic">@Lang.T("Chưa phân công giảng viên", "No lecturer assigned")</span>
+                        }
+                    </td>
+                    <td class="text-nowrap">
+                        <div class="d-flex flex-nowrap gap-1">
+                            <a asp-action="Details" asp-route-id="@item.SubjectId" class="btn btn-info btn-sm text-dark">@Lang.T("Chi tiết", "Details")</a>
+                            @if (User.IsInRole("Admin"))
+                            {
+                                <a asp-action="Edit" asp-route-id="@item.SubjectId" class="btn btn-warning btn-sm">@Lang.T("Sửa / Phân công", "Edit / Assign")</a>
+                                <a asp-action="Delete" asp-route-id="@item.SubjectId" class="btn btn-danger btn-sm">@Lang.T("Xóa", "Delete")</a>
+                            }
+                        </div>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>

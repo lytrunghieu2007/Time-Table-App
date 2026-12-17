@@ -1,0 +1,506 @@
+@model TimetableApp.Models.UserProfileViewModel
+
+@{
+    ViewData["Title"] = Lang.T("Hồ sơ cá nhân & Lớp học", "Personal Profile & Class Info");
+    var user = Model.CurrentUser;
+    var displayName = string.IsNullOrWhiteSpace(user.FullName) ? user.Username : user.FullName;
+    var initials = string.Join("", displayName.Split(' ', StringSplitOptions.RemoveEmptyEntries).TakeLast(2).Select(w => char.ToUpperInvariant(w[0])));
+    if (string.IsNullOrWhiteSpace(initials)) initials = "U";
+
+    string roleLabel = user.Role switch
+    {
+        "Admin" => Lang.T("Quản trị viên (Admin)", "Administrator"),
+        "Teacher" => Lang.T("Giảng viên", "Lecturer"),
+        _ => Lang.T("Sinh viên", "Student")
+    };
+    string roleBadgeClass = user.Role switch
+    {
+        "Admin" => "bg-danger",
+        "Teacher" => "bg-info text-dark",
+        _ => "bg-primary"
+    };
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3 mb-3">
+    <div>
+        <h2 class="text-primary fw-bold mb-0">👤 @Lang.T("Hồ sơ cá nhân & Thông tin lớp học", "Personal Profile & Class Information")</h2>
+        <div class="small text-muted">@Lang.T("Xem thông tin tài khoản, lớp học, môn học và cập nhật hồ sơ của bạn.", "View your account, class, subjects and update your profile.")</div>
+    </div>
+    <div class="d-flex gap-2">
+        <a asp-controller="Schedules" asp-action="Index" class="btn btn-outline-primary btn-sm">📅 @Lang.T("Xem Thời khóa biểu", "View Timetable")</a>
+        <a asp-controller="Account" asp-action="ChangePassword" class="btn btn-outline-secondary btn-sm">🔒 @Lang.T("Đổi mật khẩu", "Change Password")</a>
+    </div>
+</div>
+
+@if (TempData["Success"] != null)
+{
+    <div class="alert alert-success alert-dismissible fade show shadow-sm" role="alert">
+        @TempData["Success"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+@if (TempData["Error"] != null)
+{
+    <div class="alert alert-danger alert-dismissible fade show shadow-sm" role="alert">
+        @TempData["Error"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+
+<div class="row g-3">
+    @* CỘT TRÁI: THÔNG TIN CÁ NHÂN + FORM CHỈNH SỬA *@
+    <div class="col-lg-4">
+        <div class="card shadow-sm border-0 mb-3 bg-white">
+            <div class="card-body text-center pt-4 pb-3 border-bottom">
+                <div class="mx-auto mb-2 rounded-circle d-flex align-items-center justify-content-center fw-bold text-white shadow-sm"
+                     style="width: 72px; height: 72px; font-size: 1.6rem; background: linear-gradient(135deg, #0d6efd, #0dcaf0);">
+                    @initials
+                </div>
+                <h5 class="fw-bold mb-1">@displayName</h5>
+                <div class="d-flex justify-content-center flex-wrap gap-1 mb-2">
+                    <span class="badge @roleBadgeClass">@roleLabel</span>
+                    @if (Model.IsMonitor)
+                    {
+                        <span class="badge bg-warning text-dark">⭐ @Lang.T("Lớp trưởng", "Class Monitor")</span>
+                    }
+                    @if (Model.IsSecretary)
+                    {
+                        <span class="badge bg-success">🚩 @Lang.T("Bí thư", "Secretary")</span>
+                    }
+                </div>
+                <div class="small text-muted">@user.Username</div>
+                @if (!string.IsNullOrWhiteSpace(user.SchoolEmail) && !string.Equals(user.SchoolEmail, user.Username, StringComparison.OrdinalIgnoreCase))
+                {
+                    <div class="small text-muted">✉️ @user.SchoolEmail</div>
+                }
+            </div>
+
+            <div class="card-body">
+                <h6 class="fw-bold text-secondary mb-3">✏️ @Lang.T("Cập nhật thông tin cá nhân", "Update Personal Info")</h6>
+                <form asp-action="UpdateProfile" method="post">
+                    <div class="mb-2">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Họ và tên", "Full Name") <span class="text-danger">*</span></label>
+                        <input name="fullName" value="@user.FullName" class="form-control form-control-sm" required />
+                    </div>
+                    <div class="row g-2 mb-2">
+                        <div class="col-6">
+                            <label class="form-label small fw-bold mb-1">@Lang.T("Ngày sinh", "Date of Birth")</label>
+                            <input name="dateOfBirth" type="date" value="@(user.DateOfBirth?.ToString("yyyy-MM-dd"))" class="form-control form-control-sm" />
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-bold mb-1">@Lang.T("Giới tính", "Gender")</label>
+                            <select name="gender" class="form-select form-select-sm">
+                                <option value="Nam" selected="@(user.Gender == "Nam")">@Lang.T("Nam", "Male")</option>
+                                <option value="Nữ" selected="@(user.Gender == "Nữ")">@Lang.T("Nữ", "Female")</option>
+                                <option value="Khác" selected="@(user.Gender == "Khác")">@Lang.T("Khác", "Other")</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Email trường", "School Email")</label>
+                        <input name="schoolEmail" type="email" value="@user.SchoolEmail" class="form-control form-control-sm" placeholder="name@school.edu.vn" />
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm w-100 fw-semibold">
+                        💾 @Lang.T("Lưu thay đổi", "Save Changes")
+                    </button>
+                </form>
+            </div>
+        </div>
+
+        @if (user.Role == "Student" || user.Role == "Teacher")
+        {
+            <div class="card shadow-sm border-0 bg-white">
+                <div class="card-body d-flex justify-content-between align-items-center">
+                    <div>
+                        <div class="small text-muted">@Lang.T("Lịch tự do sắp tới", "Upcoming Personal Events")</div>
+                        <div class="fs-4 fw-bold text-primary">@Model.UpcomingPersonalEventCount</div>
+                    </div>
+                    <a asp-controller="Schedules" asp-action="Index" asp-route-openPersonalEvent="1" class="btn btn-outline-primary btn-sm">
+                        + @Lang.T("Thêm lịch tự do", "Add Event")
+                    </a>
+                </div>
+            </div>
+        }
+    </div>
+
+    @* CỘT PHẢI: THÔNG TIN LỚP HỌC / GIẢNG DẠY / TỔNG QUAN HỆ THỐNG *@
+    <div class="col-lg-8">
+        @if (user.Role == "Student")
+        {
+            @* 1. THẺ THÔNG TIN LỚP HỌC *@
+            <div class="card shadow-sm border-0 mb-3 bg-white">
+                <div class="card-header bg-primary text-white fw-bold d-flex justify-content-between align-items-center">
+                    <span>🏫 @Lang.T("Thông tin Lớp học của bạn", "Your Class Information")</span>
+                    @if (Model.StudentClass != null)
+                    {
+                        <span class="badge bg-light text-primary fs-6">@Model.StudentClass.ClassCode</span>
+                    }
+                    else if (!string.IsNullOrWhiteSpace(user.ClassName))
+                    {
+                        <span class="badge bg-light text-primary fs-6">@user.ClassName</span>
+                    }
+                </div>
+                <div class="card-body">
+                    @if (Model.StudentClass == null && string.IsNullOrWhiteSpace(user.ClassName))
+                    {
+                        <p class="text-muted mb-0">@Lang.T("Tài khoản chưa được gắn vào lớp học nào. Vui lòng liên hệ Admin.", "No class assigned to your account yet. Please contact Admin.")</p>
+                    }
+                    else
+                    {
+                        <div class="row g-3">
+                            <div class="col-sm-6">
+                                <div class="p-3 bg-light rounded-3 h-100">
+                                    <div class="small text-muted">@Lang.T("Mã lớp / Khoa - Viện", "Class Code / Department")</div>
+                                    <div class="fw-bold fs-5 text-primary">@(Model.StudentClass?.ClassCode ?? user.ClassName)</div>
+                                    <div class="small text-dark">@(string.IsNullOrWhiteSpace(Model.StudentClass?.Department) ? Lang.T("Chưa cập nhật Khoa/Viện", "Department not set") : Model.StudentClass!.Department)</div>
+                                    <div class="mt-2">
+                                        <span class="badge bg-secondary">👥 @Model.Classmates.Count @Lang.T("sinh viên", "students")</span>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="col-sm-6">
+                                <div class="p-3 bg-light rounded-3 h-100">
+                                    <div class="small text-muted mb-1">@Lang.T("Giảng viên Chủ nhiệm (GVCN)", "Homeroom Lecturer")</div>
+                                    @if (Model.StudentClass?.HomeroomTeacher != null)
+                                    {
+                                        <div class="fw-bold text-dark">👨‍🏫 @Model.StudentClass.HomeroomTeacher.FullName</div>
+                                        <div class="small text-muted">✉️ @Model.StudentClass.HomeroomTeacher.Email</div>
+                                    }
+                                    else
+                                    {
+                                        <div class="text-muted small fst-italic">@Lang.T("Chưa phân công GVCN", "Not assigned")</div>
+                                    }
+                                    <hr class="my-2" />
+                                    <div class="small">
+                                        <strong>⭐ @Lang.T("Lớp trưởng:", "Monitor:")</strong>
+                                        <span>@(Model.ClassMonitor != null ? (Model.ClassMonitor.FullName ?? Model.ClassMonitor.Username) : Lang.T("Chưa chỉ định", "Not assigned"))</span>
+                                    </div>
+                                    <div class="small">
+                                        <strong>🚩 @Lang.T("Bí thư:", "Secretary:")</strong>
+                                        <span>@(Model.ClassSecretary != null ? (Model.ClassSecretary.FullName ?? Model.ClassSecretary.Username) : Lang.T("Chưa chỉ định", "Not assigned"))</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        @if (Model.IsMonitor || Model.IsSecretary)
+                        {
+                            <div class="alert alert-info mt-3 mb-0 py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">
+                                <span class="small">
+                                    🎉 @Lang.T("Bạn là cán bộ lớp và có quyền đăng ký phòng cho hoạt động ngoài giờ (Sinh hoạt lớp, Đại hội chi đoàn...).", "As a class leader, you can request free rooms for extracurricular class activities.")
+                                </span>
+                                <a asp-controller="ClassActivities" asp-action="Create" class="btn btn-primary btn-sm">
+                                    + @Lang.T("Đăng ký hoạt động lớp", "Book Activity Room")
+                                </a>
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+
+            @* 2. MÔN HỌC & GIẢNG VIÊN ĐANG DẠY LỚP NÀY *@
+            <div class="card shadow-sm border-0 mb-3 bg-white">
+                <div class="card-header bg-white fw-bold d-flex justify-content-between align-items-center">
+                    <span>📚 @Lang.T($"Môn học & Giảng viên của lớp ({Model.ClassSubjects.Count})", $"Class Subjects & Lecturers ({Model.ClassSubjects.Count})")</span>
+                </div>
+                <div class="card-body p-0">
+                    @if (!Model.ClassSubjects.Any())
+                    {
+                        <p class="text-muted small p-3 mb-0">@Lang.T("Chưa có môn học nào được xếp trên thời khóa biểu cho lớp này.", "No subjects scheduled for this class yet.")</p>
+                    }
+                    else
+                    {
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>@Lang.T("Mã môn", "Code")</th>
+                                        <th>@Lang.T("Tên môn học", "Subject")</th>
+                                        <th class="text-center">@Lang.T("TC", "Cr")</th>
+                                        <th>@Lang.T("Giảng viên giảng dạy", "Lecturer(s)")</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var item in Model.ClassSubjects)
+                                    {
+                                        <tr>
+                                            <td><span class="badge bg-dark">@item.SubjectCode</span></td>
+                                            <td class="fw-semibold text-primary">@item.SubjectName</td>
+                                            <td class="text-center">@item.Credits</td>
+                                            <td>
+                                                @foreach (var tName in item.TeacherNames)
+                                                {
+                                                    <span class="badge bg-info text-dark me-1 mb-1">👨‍🏫 @tName</span>
+                                                }
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+            </div>
+
+            @* 3. DANH SÁCH THÀNH VIÊN LỚP *@
+            <div class="card shadow-sm border-0 bg-white">
+                <div class="card-header bg-white fw-bold d-flex justify-content-between align-items-center">
+                    <span>👥 @Lang.T($"Danh sách sinh viên cùng lớp ({Model.Classmates.Count})", $"Classmates ({Model.Classmates.Count})")</span>
+                </div>
+                <div class="card-body p-0">
+                    @if (!Model.Classmates.Any())
+                    {
+                        <p class="text-muted small p-3 mb-0">@Lang.T("Chưa có sinh viên nào đăng ký trong lớp này.", "No students registered in this class yet.")</p>
+                    }
+                    else
+                    {
+                        <div class="table-responsive" style="max-height: 320px; overflow-y: auto;">
+                            <table class="table table-sm table-hover align-middle mb-0">
+                                <thead class="table-light sticky-top">
+                                    <tr>
+                                        <th style="width: 45px;">#</th>
+                                        <th>@Lang.T("Họ và tên", "Full Name")</th>
+                                        <th>@Lang.T("Email trường", "School Email")</th>
+                                        <th>@Lang.T("Chức vụ", "Position")</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @{ int stIdx = 1; }
+                                    @foreach (var mate in Model.Classmates)
+                                    {
+                                        var isMe = mate.Id == user.Id;
+                                        var isMon = Model.StudentClass?.MonitorUserId == mate.Id;
+                                        var isSec = Model.StudentClass?.SecretaryUserId == mate.Id;
+                                        <tr class="@(isMe ? "table-primary" : "")">
+                                            <td>@(stIdx++)</td>
+                                            <td class="fw-semibold">
+                                                @(mate.FullName ?? mate.Username)
+                                                @if (isMe)
+                                                {
+                                                    <span class="badge bg-primary ms-1">@Lang.T("Bạn", "You")</span>
+                                                }
+                                            </td>
+                                            <td class="small text-muted">@(mate.SchoolEmail ?? mate.Username)</td>
+                                            <td>
+                                                @if (isMon)
+                                                {
+                                                    <span class="badge bg-warning text-dark me-1">@Lang.T("Lớp trưởng", "Monitor")</span>
+                                                }
+                                                @if (isSec)
+                                                {
+                                                    <span class="badge bg-success">@Lang.T("Bí thư", "Secretary")</span>
+                                                }
+                                                @if (!isMon && !isSec)
+                                                {
+                                                    <span class="small text-muted">@Lang.T("Thành viên", "Member")</span>
+                                                }
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+        else if (user.Role == "Teacher")
+        {
+            @* 1. HỒ SƠ GIẢNG DẠY *@
+            <div class="card shadow-sm border-0 mb-3 bg-white">
+                <div class="card-header bg-info text-dark fw-bold d-flex justify-content-between align-items-center">
+                    <span>👨‍🏫 @Lang.T("Thông tin Giảng dạy", "Teaching Profile")</span>
+                    <a asp-controller="MakeupRequests" asp-action="Create" class="btn btn-dark btn-sm">📝 @Lang.T("Đăng ký dạy bù", "Request Makeup")</a>
+                </div>
+                <div class="card-body">
+                    <div class="row g-2 mb-3 text-center">
+                        <div class="col-6 col-md-3">
+                            <div class="p-2 bg-light rounded-3">
+                                <div class="small text-muted">@Lang.T("Môn phụ trách", "Subjects")</div>
+                                <div class="fs-4 fw-bold text-primary">@Model.AssignedSubjects.Count</div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="p-2 bg-light rounded-3">
+                                <div class="small text-muted">@Lang.T("Lớp đang dạy", "Classes")</div>
+                                <div class="fs-4 fw-bold text-success">@Model.ClassesTaught.Count</div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="p-2 bg-light rounded-3">
+                                <div class="small text-muted">@Lang.T("Buổi / Tiết", "Sessions / Prds")</div>
+                                <div class="fs-5 fw-bold text-dark">@Model.WeeklyScheduleSessions / @Model.WeeklyTotalPeriods</div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="p-2 bg-light rounded-3">
+                                <div class="small text-muted">@Lang.T("Dạy bù chờ duyệt", "Pending Makeup")</div>
+                                <div class="fs-4 fw-bold text-warning">@Model.PendingMakeupCount</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="mb-3">
+                        <div class="small text-muted mb-1">@Lang.T("Khoa / Viện:", "Department:")</div>
+                        <div class="fw-semibold">@(string.IsNullOrWhiteSpace(Model.TeacherProfile?.Department) ? Lang.T("Chưa cập nhật", "Not set") : Model.TeacherProfile!.Department)</div>
+                    </div>
+
+                    <div class="mb-3">
+                        <div class="fw-bold small mb-2">📚 @Lang.T("Các môn học bạn phụ trách giảng dạy (dùng để lọc khi đăng ký dạy bù):", "Subjects Assigned to You (used to filter Makeup Requests):")</div>
+                        @if (!Model.AssignedSubjects.Any())
+                        {
+                            <div class="text-muted small fst-italic">@Lang.T("Chưa có môn học nào được phân công.", "No subjects assigned yet.")</div>
+                        }
+                        else
+                        {
+                            <div class="d-flex flex-wrap gap-2">
+                                @foreach (var subj in Model.AssignedSubjects)
+                                {
+                                    <span class="badge bg-primary-subtle text-primary border border-primary-subtle px-2 py-2">
+                                        <strong>@subj.SubjectCode</strong> — @subj.SubjectName (@subj.Credits @Lang.T("TC", "cr"))
+                                    </span>
+                                }
+                            </div>
+                        }
+                    </div>
+
+                    <div>
+                        <div class="fw-bold small mb-2">🏫 @Lang.T("Các lớp đang giảng dạy trên thời khóa biểu:", "Classes Currently Taught:")</div>
+                        @if (!Model.ClassesTaught.Any())
+                        {
+                            <div class="text-muted small fst-italic">@Lang.T("Chưa có lớp nào trên thời khóa biểu.", "No classes scheduled yet.")</div>
+                        }
+                        else
+                        {
+                            <div class="d-flex flex-wrap gap-1">
+                                @foreach (var cls in Model.ClassesTaught)
+                                {
+                                    <a asp-controller="Schedules" asp-action="Index" asp-route-searchClass="@cls"
+                                       class="badge bg-success text-decoration-none px-2 py-2">
+                                        @cls
+                                    </a>
+                                }
+                            </div>
+                        }
+                    </div>
+                </div>
+            </div>
+
+            @* 2. CÁC LỚP CHỦ NHIỆM *@
+            <div class="card shadow-sm border-0 bg-white">
+                <div class="card-header bg-white fw-bold d-flex justify-content-between align-items-center">
+                    <span>🎓 @Lang.T($"Lớp bạn đang làm Chủ nhiệm ({Model.HomeroomClasses.Count})", $"Your Homeroom Classes ({Model.HomeroomClasses.Count})")</span>
+                    <a asp-controller="ClassActivities" asp-action="Create" class="btn btn-outline-success btn-sm">🎉 @Lang.T("+ Đăng hoạt động lớp", "+ Register Activity")</a>
+                </div>
+                <div class="card-body">
+                    @if (!Model.HomeroomClasses.Any())
+                    {
+                        <p class="text-muted small mb-0">@Lang.T("Bạn hiện chưa được phân công chủ nhiệm lớp nào.", "You are not currently assigned as homeroom lecturer for any class.")</p>
+                    }
+                    else
+                    {
+                        <div class="row g-3">
+                            @foreach (var hr in Model.HomeroomClasses)
+                            {
+                                <div class="col-md-6">
+                                    <div class="border rounded-3 p-3 h-100 bg-light">
+                                        <div class="d-flex justify-content-between align-items-center mb-1">
+                                            <span class="fw-bold text-primary fs-5">@hr.ClassCode</span>
+                                            <span class="badge bg-secondary">👥 @hr.StudentCount SV</span>
+                                        </div>
+                                        @if (!string.IsNullOrWhiteSpace(hr.Department))
+                                        {
+                                            <div class="small text-muted mb-2">@hr.Department</div>
+                                        }
+                                        <div class="small">⭐ <strong>@Lang.T("Lớp trưởng:", "Monitor:")</strong> @(hr.MonitorName ?? Lang.T("Chưa chỉ định", "Not set"))</div>
+                                        <div class="small mb-2">🚩 <strong>@Lang.T("Bí thư:", "Secretary:")</strong> @(hr.SecretaryName ?? Lang.T("Chưa chỉ định", "Not set"))</div>
+                                        <a asp-controller="Schedules" asp-action="Index" asp-route-searchClass="@hr.ClassCode" class="btn btn-outline-primary btn-sm w-100">
+                                            📅 @Lang.T("Xem TKB lớp", "View Class Timetable")
+                                        </a>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+        else
+        {
+            @* GIAO DIỆN TỔNG QUAN DÀNH CHO ADMIN *@
+            <div class="card shadow-sm border-0 mb-3 bg-white">
+                <div class="card-header bg-danger text-white fw-bold">
+                    🛠️ @Lang.T("Tổng quan Quản trị Hệ thống", "System Administration Overview")
+                </div>
+                <div class="card-body">
+                    <div class="row g-3 text-center mb-3">
+                        <div class="col-6 col-md-4">
+                            <a asp-controller="Classes" asp-action="Index" class="text-decoration-none">
+                                <div class="p-3 bg-light rounded-3 border h-100">
+                                    <div class="small text-muted">🏫 @Lang.T("Lớp học", "Classes")</div>
+                                    <div class="fs-3 fw-bold text-primary">@Model.TotalClasses</div>
+                                </div>
+                            </a>
+                        </div>
+                        <div class="col-6 col-md-4">
+                            <a asp-controller="Classes" asp-action="Index" class="text-decoration-none">
+                                <div class="p-3 bg-light rounded-3 border h-100">
+                                    <div class="small text-muted">🎓 @Lang.T("Sinh viên", "Students")</div>
+                                    <div class="fs-3 fw-bold text-success">@Model.TotalStudents</div>
+                                </div>
+                            </a>
+                        </div>
+                        <div class="col-6 col-md-4">
+                            <a asp-controller="Teachers" asp-action="Index" class="text-decoration-none">
+                                <div class="p-3 bg-light rounded-3 border h-100">
+                                    <div class="small text-muted">👨‍🏫 @Lang.T("Giảng viên", "Lecturers")</div>
+                                    <div class="fs-3 fw-bold text-info">@Model.TotalTeachers</div>
+                                </div>
+                            </a>
+                        </div>
+                        <div class="col-6 col-md-4">
+                            <a asp-controller="Subjects" asp-action="Index" class="text-decoration-none">
+                                <div class="p-3 bg-light rounded-3 border h-100">
+                                    <div class="small text-muted">📚 @Lang.T("Môn học", "Subjects")</div>
+                                    <div class="fs-3 fw-bold text-dark">@Model.TotalSubjects</div>
+                                </div>
+                            </a>
+                        </div>
+                        <div class="col-6 col-md-4">
+                            <a asp-controller="Rooms" asp-action="Index" class="text-decoration-none">
+                                <div class="p-3 bg-light rounded-3 border h-100">
+                                    <div class="small text-muted">🚪 @Lang.T("Phòng học", "Rooms")</div>
+                                    <div class="fs-3 fw-bold text-secondary">@Model.TotalRooms</div>
+                                </div>
+                            </a>
+                        </div>
+                        <div class="col-6 col-md-4">
+                            <a asp-controller="ExcelImport" asp-action="Index" class="text-decoration-none">
+                                <div class="p-3 bg-primary-subtle rounded-3 border border-primary-subtle h-100 d-flex flex-column justify-content-center">
+                                    <div class="fw-bold text-primary">🤖 AI Import</div>
+                                    <div class="small text-muted">Excel TKB</div>
+                                </div>
+                            </a>
+                        </div>
+                    </div>
+
+                    <h6 class="fw-bold text-secondary mb-2">🔔 @Lang.T("Yêu cầu đang chờ xử lý", "Pending Requests")</h6>
+                    <div class="list-group">
+                        <a asp-controller="MakeupRequests" asp-action="Index" class="list-group-item list-group-item-action d-flex justify-content-between align-items-center">
+                            <span>📝 @Lang.T("Yêu cầu dạy bù chờ duyệt", "Pending Makeup Requests")</span>
+                            <span class="badge @(Model.TotalPendingMakeup > 0 ? "bg-warning text-dark" : "bg-secondary") rounded-pill">@Model.TotalPendingMakeup</span>
+                        </a>
+                        <a asp-controller="ClassActivities" asp-action="Index" class="list-group-item list-group-item-action d-flex justify-content-between align-items-center">
+                            <span>🎉 @Lang.T("Hoạt động ngoài giờ lớp chờ duyệt", "Pending Class Activities")</span>
+                            <span class="badge @(Model.TotalPendingActivities > 0 ? "bg-warning text-dark" : "bg-secondary") rounded-pill">@Model.TotalPendingActivities</span>
+                        </a>
+                        <a asp-controller="Account" asp-action="ResetPasswordRequests" class="list-group-item list-group-item-action d-flex justify-content-between align-items-center">
+                            <span>🔑 @Lang.T("Yêu cầu Reset mật khẩu chờ xử lý", "Pending Password Resets")</span>
+                            <span class="badge @(Model.TotalPendingPasswordResets > 0 ? "bg-danger" : "bg-secondary") rounded-pill">@Model.TotalPendingPasswordResets</span>
+                        </a>
+                    </div>
+                </div>
+            </div>
+        }
+    </div>
+</div>

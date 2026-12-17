@@ -2,44 +2,168 @@
 
 @{
     ViewData["Title"] = Lang.T("Giảng viên", "Teachers");
+    var accounts = ViewBag.TeacherAccounts as Dictionary<int, string> ?? new Dictionary<int, string>();
+    var homerooms = ViewBag.HomeroomMap as Dictionary<int, string> ?? new Dictionary<int, string>();
 }
 
-<div class="d-flex justify-content-between align-items-center mt-3 mb-3">
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
     <h2 class="text-primary mb-0">@Lang.T("Danh sách Giảng viên", "Lecturers / Teachers")</h2>
     @if (User.IsInRole("Admin"))
     {
-        <a asp-action="Create" class="btn btn-primary">@Lang.T("+ Thêm giảng viên", "+ Add Lecturer")</a>
+        <a asp-action="Create" class="btn btn-primary">@Lang.T("+ Thêm giảng viên & Tạo tài khoản", "+ Add Lecturer & Account")</a>
     }
 </div>
 
-<table class="table table-bordered table-striped align-middle">
-    <thead class="table-dark">
-        <tr>
-            <th>@Lang.T("Họ và tên", "Full Name")</th>
-            <th>Email</th>
-            <th>@Lang.T("Khoa / Bộ môn", "Department")</th>
-            @if (User.IsInRole("Admin"))
-            {
-                <th style="width: 210px;">@Lang.T("Hành động", "Actions")</th>
-            }
-        </tr>
-    </thead>
-    <tbody>
-        @foreach (var item in Model)
-        {
+@if (TempData["Success"] != null)
+{
+    <div class="alert alert-success alert-dismissible fade show">
+        @TempData["Success"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+@if (TempData["Error"] != null)
+{
+    <div class="alert alert-danger alert-dismissible fade show">
+        @TempData["Error"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+
+<div class="table-responsive shadow-sm rounded bg-white">
+    <table class="table table-bordered table-hover table-striped align-middle mb-0">
+        <thead class="table-dark">
             <tr>
-                <td><strong>@item.FullName</strong></td>
-                <td>@item.Email</td>
-                <td>@item.Department</td>
+                <th style="min-width: 165px;">@Lang.T("Họ và tên", "Full Name")</th>
+                <th class="text-nowrap" style="width: 110px;">@Lang.T("Ngày sinh", "DOB")</th>
+                <th style="min-width: 200px;">Email</th>
+                <th style="min-width: 185px;">@Lang.T("Khoa / Viện", "Department")</th>
+                <th style="min-width: 220px;">@Lang.T("Môn phụ trách", "Assigned Subjects")</th>
+                <th class="text-nowrap" style="min-width: 135px;">@Lang.T("Chủ nhiệm lớp", "Homeroom")</th>
+                <th style="min-width: 160px;">@Lang.T("Tài khoản", "Account")</th>
                 @if (User.IsInRole("Admin"))
                 {
-                    <td class="d-flex gap-1">
-                        <a asp-action="Edit" asp-route-id="@item.TeacherId" class="btn btn-warning btn-sm">@Lang.T("Sửa", "Edit")</a>
-                        <a asp-action="Details" asp-route-id="@item.TeacherId" class="btn btn-info btn-sm text-dark">@Lang.T("Chi tiết", "Details")</a>
-                        <a asp-action="Delete" asp-route-id="@item.TeacherId" class="btn btn-danger btn-sm">@Lang.T("Xóa", "Delete")</a>
-                    </td>
+                    <th class="text-nowrap text-center" style="min-width: 195px;">@Lang.T("Hành động", "Actions")</th>
                 }
             </tr>
-        }
-    </tbody>
-</table>
+        </thead>
+        <tbody>
+            @foreach (var item in Model)
+            {
+                bool hasAcc = accounts.TryGetValue(item.TeacherId, out var accUser);
+                bool hasHomeroom = homerooms.TryGetValue(item.TeacherId, out var hrClasses);
+                var taughtSubjects = item.TeacherSubjects.Where(ts => ts.Subject != null).Select(ts => ts.Subject!).OrderBy(s => s.SubjectName).ToList();
+                <tr>
+                    <td class="fw-bold">@item.FullName</td>
+                    <td class="text-nowrap">@(item.DateOfBirth?.ToString("dd/MM/yyyy") ?? "-")</td>
+                    <td class="text-break">@item.Email</td>
+                    <td>@item.Department</td>
+                    <td>
+                        @if (taughtSubjects.Any())
+                        {
+                            <div class="d-flex flex-wrap gap-1">
+                                @foreach (var sub in taughtSubjects)
+                                {
+                                    <span class="badge bg-info-subtle text-info-emphasis border border-info">@sub.SubjectName</span>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <span class="text-muted small">-</span>
+                        }
+                    </td>
+                    <td class="text-nowrap">
+                        @if (hasHomeroom)
+                        {
+                            <span class="badge bg-success">@hrClasses</span>
+                        }
+                        else
+                        {
+                            <span class="text-muted small">-</span>
+                        }
+                    </td>
+                    <td>
+                        @if (hasAcc)
+                        {
+                            <span class="badge bg-primary text-wrap text-start" style="line-height: 1.3;">@accUser</span>
+                        }
+                        else
+                        {
+                            <span class="badge bg-secondary">@Lang.T("Chưa có TK", "No account")</span>
+                        }
+                    </td>
+                    @if (User.IsInRole("Admin"))
+                    {
+                        <td class="text-nowrap">
+                            <div class="d-flex flex-nowrap justify-content-center gap-1">
+                                @if (!hasAcc)
+                                {
+                                    <button type="button" class="btn btn-outline-success btn-sm"
+                                            onclick="openCreateAccModal(@item.TeacherId, '@item.FullName.Replace("'", "\\'")')">
+                                        @Lang.T("Cấp TK", "Create Acc")
+                                    </button>
+                                }
+                                <a asp-action="Edit" asp-route-id="@item.TeacherId" class="btn btn-warning btn-sm">@Lang.T("Sửa", "Edit")</a>
+                                <a asp-action="Delete" asp-route-id="@item.TeacherId" class="btn btn-danger btn-sm">@Lang.T("Xóa", "Delete")</a>
+                            </div>
+                        </td>
+                    }
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>
+
+@if (User.IsInRole("Admin"))
+{
+    <div class="modal fade" id="createAccModal" tabindex="-1">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <form asp-action="CreateAccountForExisting" method="post">
+                    <div class="modal-header">
+                        <h5 class="modal-title text-primary">@Lang.T("Cấp tài khoản Giảng viên", "Create Lecturer Account")</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body">
+                        <input type="hidden" name="teacherId" id="accTeacherId" />
+                        <p>@Lang.T("Giảng viên:", "Lecturer:") <strong id="accTeacherName"></strong></p>
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">@Lang.T("Mật khẩu", "Password")</label>
+                            <div class="input-group">
+                                <input name="password" id="modalPw1" type="password" class="form-control" required />
+                                <button type="button" class="btn btn-outline-secondary" onclick="togglePw('modalPw1', this)">👁️</button>
+                            </div>
+                        </div>
+                        <div class="mb-2">
+                            <label class="form-label fw-bold">@Lang.T("Xác nhận mật khẩu", "Confirm Password")</label>
+                            <div class="input-group">
+                                <input name="confirmPassword" id="modalPw2" type="password" class="form-control" required />
+                                <button type="button" class="btn btn-outline-secondary" onclick="togglePw('modalPw2', this)">👁️</button>
+                            </div>
+                        </div>
+                        <div class="form-text">@Lang.T("Tối thiểu 6 ký tự, có chữ IN HOA không dấu (VD: Gv2026@).", "Min 6 chars, at least 1 UPPERCASE, no accents.")</div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">@Lang.T("Hủy", "Cancel")</button>
+                        <button type="submit" class="btn btn-success">@Lang.T("Tạo tài khoản", "Create Account")</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    @section Scripts {
+        <script>
+            function openCreateAccModal(id, name) {
+                document.getElementById('accTeacherId').value = id;
+                document.getElementById('accTeacherName').textContent = name;
+                new bootstrap.Modal(document.getElementById('createAccModal')).show();
+            }
+            function togglePw(id, btn) {
+                const el = document.getElementById(id);
+                el.type = el.type === 'password' ? 'text' : 'password';
+                btn.textContent = el.type === 'password' ? '👁️' : '🙈';
+            }
+        </script>
+    }
+}

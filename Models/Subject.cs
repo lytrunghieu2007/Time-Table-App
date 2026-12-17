@@ -14,5 +14,8 @@ namespace TimetableApp.Models
 
         [Range(1, 10, ErrorMessage = "Số tín chỉ từ 1 đến 10")]
         public int Credits { get; set; }
+
+        // Danh sách giảng viên giảng dạy môn học này
+        public ICollection<TeacherSubject> TeacherSubjects { get; set; } = new List<TeacherSubject>();
     }
 }

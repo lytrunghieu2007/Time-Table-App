@@ -1,0 +1,36 @@
+@model TimetableApp.Models.SchoolClass
+
+@{
+    ViewData["Title"] = Lang.T("Tạo lớp học mới", "Create Class");
+}
+
+<h2 class="mt-3">@Lang.T("Tạo lớp học mới", "Create New Class")</h2>
+<hr />
+
+<div class="row">
+    <div class="col-md-5">
+        <form asp-action="Create" method="post">
+            <div asp-validation-summary="All" class="text-danger mb-3"></div>
+
+            <div class="mb-3">
+                <label class="form-label fw-bold">@Lang.T("Mã / Tên lớp", "Class Code / Name") <span class="text-danger">*</span></label>
+                <input asp-for="ClassCode" class="form-control" placeholder="@Lang.T("VD: KTPM-K24A", "e.g. KTPM-K24A")" required />
+            </div>
+
+            <div class="mb-3">
+                <label class="form-label fw-bold">@Lang.T("Khoa / Viện", "Department")</label>
+                <input asp-for="Department" class="form-control" placeholder="@Lang.T("VD: Công nghệ thông tin", "e.g. Computer Science")" />
+            </div>
+
+            <div class="mb-3">
+                <label class="form-label fw-bold">@Lang.T("Giảng viên chủ nhiệm (GVCN)", "Homeroom Teacher")</label>
+                <select asp-for="HomeroomTeacherId" class="form-select" asp-items="ViewBag.Teachers">
+                    <option value="">@Lang.T("-- Chưa phân công --", "-- Unassigned --")</option>
+                </select>
+            </div>
+
+            <button type="submit" class="btn btn-success">@Lang.T("Tạo lớp", "Create")</button>
+            <a asp-action="Index" class="btn btn-secondary ms-2">@Lang.T("Quay lại", "Back")</a>
+        </form>
+    </div>
+</div>

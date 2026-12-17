@@ -5,45 +5,82 @@
     var periods = ViewBag.Periods as List<TimetableApp.Models.Period> ?? new List<TimetableApp.Models.Period>();
     var periodLookup = periods.ToDictionary(p => p.PeriodNumber, p => p);
     var classList = ViewBag.ClassList as List<string> ?? new List<string>();
+    var approvedActivities = ViewBag.ApprovedActivities as List<TimetableApp.Models.ClassActivityRequest> ?? new List<TimetableApp.Models.ClassActivityRequest>();
+    var personalEvents = ViewBag.PersonalEvents as List<TimetableApp.Models.PersonalEvent> ?? new List<TimetableApp.Models.PersonalEvent>();
+
+    bool isAdmin = ViewBag.IsAdmin == true;
+    bool isTeacher = ViewBag.IsTeacher == true;
+    bool isStudent = ViewBag.IsStudent == true;
+    bool isClassLeader = ViewBag.IsClassLeader == true;
+    bool hasConflictEvents = ViewBag.HasConflictEvents == true;
 
     DateTime weekStart = ViewBag.WeekStart is DateTime ws ? ws : DateTime.Today;
-    DateTime weekEnd = ViewBag.WeekEnd is DateTime we ? we : weekStart.AddDays(5);
+    DateTime weekEnd = ViewBag.WeekEnd is DateTime we ? we : weekStart.AddDays(6);
     string prevWeekStr = weekStart.AddDays(-7).ToString("yyyy-MM-dd");
     string nextWeekStr = weekStart.AddDays(7).ToString("yyyy-MM-dd");
     string todayStr = DateTime.Today.ToString("yyyy-MM-dd");
     string currentWeekStr = weekStart.ToString("yyyy-MM-dd");
 
-    // Gom các lịch học theo từng thứ thành cụm giao nhau để gộp ô (rowspan) chính xác
-    var startCellMap = new Dictionary<(int Day, int PeriodNum), (int RowSpan, List<TimetableApp.Models.Schedule> Items)>();
+    // Tính thứ mặc định cho Mobile Tab (hôm nay nếu nằm trong tuần đang xem, ngược lại Thứ 2)
+    int defaultMobileDay = 2;
+    for (int d = 2; d <= 8; d++)
+    {
+        if (weekStart.AddDays(d - 2).Date == DateTime.Today)
+        {
+            defaultMobileDay = d;
+            break;
+        }
+    }
+
+    // Gom tất cả loại sự kiện (Học bù -> Học chính -> Hoạt động lớp -> Lịch cá nhân) vào một cấu trúc thống nhất
+    var allEntries = new List<(int Priority, string Kind, int Day, int StartP, int EndP, TimetableApp.Models.Schedule? Sched, TimetableApp.Models.ClassActivityRequest? Act, TimetableApp.Models.PersonalEvent? Personal)>();
+
+    foreach (var s in Model)
+    {
+        int prio = s.ScheduleType == "Makeup" ? 0 : 1;
+        allEntries.Add((prio, s.ScheduleType == "Makeup" ? "Makeup" : "Regular", s.DayOfWeek, s.StartPeriod, s.EndPeriod, s, null, null));
+    }
+    foreach (var a in approvedActivities)
+    {
+        allEntries.Add((2, "Activity", a.DayOfWeek, a.StartPeriod, a.EndPeriod, null, a, null));
+    }
+    foreach (var p in personalEvents)
+    {
+        allEntries.Add((3, "Personal", p.DayOfWeek, p.StartPeriod, p.EndPeriod, null, null, p));
+    }
+
+    // Tính cụm giao nhau để gộp ô (rowspan) cho bản Desktop
+    var startCellMap = new Dictionary<(int Day, int PeriodNum), (int RowSpan, List<(int Priority, string Kind, int Day, int StartP, int EndP, TimetableApp.Models.Schedule? Sched, TimetableApp.Models.ClassActivityRequest? Act, TimetableApp.Models.PersonalEvent? Personal)> Items)>();
     var skipCells = new HashSet<(int Day, int PeriodNum)>();
 
     if (periods.Any())
     {
-        for (int day = 2; day <= 7; day++)
+        for (int day = 2; day <= 8; day++)
         {
-            var dayItems = Model
-                .Where(s => s.DayOfWeek == day)
-                .OrderBy(s => s.StartPeriod)
-                .ThenBy(s => s.EndPeriod)
+            var dayItems = allEntries
+                .Where(e => e.Day == day)
+                .OrderBy(e => e.StartP)
+                .ThenBy(e => e.Priority)
+                .ThenBy(e => e.EndP)
                 .ToList();
 
             int idx = 0;
             while (idx < dayItems.Count)
             {
-                int clusterStart = dayItems[idx].StartPeriod;
-                int clusterEnd = dayItems[idx].EndPeriod;
-                var clusterItems = new List<TimetableApp.Models.Schedule> { dayItems[idx] };
+                int clusterStart = dayItems[idx].StartP;
+                int clusterEnd = dayItems[idx].EndP;
+                var clusterItems = new List<(int Priority, string Kind, int Day, int StartP, int EndP, TimetableApp.Models.Schedule? Sched, TimetableApp.Models.ClassActivityRequest? Act, TimetableApp.Models.PersonalEvent? Personal)> { dayItems[idx] };
                 idx++;
 
-                while (idx < dayItems.Count && dayItems[idx].StartPeriod <= clusterEnd)
+                while (idx < dayItems.Count && dayItems[idx].StartP <= clusterEnd)
                 {
-                    if (dayItems[idx].EndPeriod > clusterEnd)
-                    {
-                        clusterEnd = dayItems[idx].EndPeriod;
-                    }
+                    if (dayItems[idx].EndP > clusterEnd) clusterEnd = dayItems[idx].EndP;
                     clusterItems.Add(dayItems[idx]);
                     idx++;
                 }
+
+                // Ưu tiên Lịch học bù (Priority 0) lên trên cùng trong ô!
+                clusterItems = clusterItems.OrderBy(x => x.Priority).ThenBy(x => x.StartP).ToList();
 
                 var spannedPeriods = periods
                     .Where(p => p.PeriodNumber >= clusterStart && p.PeriodNumber <= clusterEnd)
@@ -51,8 +88,8 @@
 
                 if (spannedPeriods.Any())
                 {
-                    int firstPeriodNum = spannedPeriods[0].PeriodNumber;
-                    startCellMap[(day, firstPeriodNum)] = (spannedPeriods.Count, clusterItems);
+                    int firstP = spannedPeriods[0].PeriodNumber;
+                    startCellMap[(day, firstP)] = (spannedPeriods.Count, clusterItems);
                     for (int k = 1; k < spannedPeriods.Count; k++)
                     {
                         skipCells.Add((day, spannedPeriods[k].PeriodNumber));
@@ -72,110 +109,202 @@
         var startPart = pStart.TimeRange?.Split('-').FirstOrDefault()?.Trim();
         var endPart = pEnd.TimeRange?.Split('-').LastOrDefault()?.Trim();
         if (!string.IsNullOrEmpty(startPart) && !string.IsNullOrEmpty(endPart))
-        {
             return $"{startPart} - {endPart}";
-        }
         return string.Empty;
     }
 }
 
-@* ================= THÔNG BÁO TRẠNG THÁI ================= *@
+@* ================= THÔNG BÁO & CẢNH BÁO TRÙNG LỊCH HỌC BÙ ================= *@
 @if (TempData["Success"] != null)
 {
     <div class="alert alert-success alert-dismissible fade show mt-3" role="alert">
         @TempData["Success"]
-        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
     </div>
 }
 @if (TempData["Error"] != null)
 {
     <div class="alert alert-danger alert-dismissible fade show mt-3" role="alert">
         @TempData["Error"]
-        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+@if (hasConflictEvents)
+{
+    <div class="alert alert-danger border-danger shadow-sm mt-3 d-flex align-items-center gap-2" role="alert">
+        <span class="fs-4">⚠️</span>
+        <div>
+            <strong>@Lang.T("Cảnh báo trùng lịch cá nhân với Lịch học bù mới!", "Conflict Alert: New Makeup Class overlaps your Personal Event!")</strong>
+            <div class="small">
+                @Lang.T("Hệ thống ưu tiên hiển thị Lịch học bù ở trên cùng và đánh dấu viền đỏ lịch tự do bị trùng bên dưới để bạn dễ dàng dời lịch.", "Makeup classes are prioritized on top and conflicting personal events are highlighted in red so you can reschedule.")
+            </div>
+        </div>
     </div>
 }
 
-@* ================= PHẦN 1: TIÊU ĐỀ & NÚT XẾP LỊCH ================= *@
-<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
-    <div>
-        <h2 class="text-primary mb-0">
-            @Lang.T("Thời Khóa Biểu Tuần", "Weekly Timetable")
-            @if (ViewBag.IsStudent == true && !string.IsNullOrEmpty(ViewBag.StudentClass))
+@* ================= THẺ NHẮC LỊCH NGÀY MAI CHO SINH VIÊN & GIẢNG VIÊN ================= *@
+@if ((isStudent || isTeacher) && ViewBag.TomorrowDate is DateTime tmrDate)
+{
+    var tmrItems = ViewBag.TomorrowItems as List<TimetableApp.Services.TomorrowScheduleItem> ?? new List<TimetableApp.Services.TomorrowScheduleItem>();
+    int tmrVnDay = tmrDate.DayOfWeek == System.DayOfWeek.Sunday ? 8 : (int)tmrDate.DayOfWeek + 1;
+    <div class="card border-0 shadow-sm mt-3 mb-2 tt-tomorrow-banner">
+        <div class="card-body py-2 px-3">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <div class="fw-bold text-primary small">
+                    🔔 @Lang.T($"Nhắc lịch ngày mai ({Lang.DayName(tmrVnDay)}, {tmrDate:dd/MM/yyyy}):", $"Tomorrow's Schedule ({Lang.DayName(tmrVnDay)}, {tmrDate:dd/MM/yyyy}):")
+                    @if (!tmrItems.Any())
+                    {
+                        <span class="text-success ms-1">✨ @Lang.T("Bạn trống lịch ngày mai!", "You have no scheduled events tomorrow!")</span>
+                    }
+                    else
+                    {
+                        <span class="badge bg-primary ms-1">@tmrItems.Count @Lang.T("lịch", "item(s)")</span>
+                    }
+                </div>
+                <a asp-action="Index" asp-route-weekDate="@tmrDate.ToString("yyyy-MM-dd")" class="btn btn-outline-primary btn-sm py-0" style="font-size: 0.78rem;">
+                    📅 @Lang.T("Tới tuần ngày mai", "Go to tomorrow's week")
+                </a>
+            </div>
+            @if (tmrItems.Any())
             {
-                <span class="badge bg-info text-dark ms-2">@Lang.T("Lớp", "Class") @ViewBag.StudentClass</span>
-            }
-        </h2>
-        <div class="text-secondary fw-semibold mt-1">
-            @if (Lang.IsEnglish)
-            {
-                <span>📅 From <strong class="text-dark">@weekStart.ToString("dd/MM/yyyy")</strong> to <strong class="text-dark">@weekEnd.ToString("dd/MM/yyyy")</strong></span>
-            }
-            else
-            {
-                <span>📅 Từ ngày <strong class="text-dark">@weekStart.ToString("dd/MM/yyyy")</strong> đến ngày <strong class="text-dark">@weekEnd.ToString("dd/MM/yyyy")</strong></span>
+                <div class="d-flex flex-wrap gap-2 mt-2">
+                    @foreach (var item in tmrItems)
+                    {
+                        var pTxt = item.StartPeriod == item.EndPeriod ? Lang.T($"Tiết {item.StartPeriod}", $"P{item.StartPeriod}") : Lang.T($"Tiết {item.StartPeriod}→{item.EndPeriod}", $"P{item.StartPeriod}→{item.EndPeriod}");
+                        var bCls = item.Kind switch
+                        {
+                            "Makeup" => "bg-warning text-dark",
+                            "Activity" => "bg-success",
+                            "Personal" => "bg-secondary",
+                            _ => "bg-primary"
+                        };
+                        <div class="bg-white border rounded-3 px-2 py-1 small shadow-sm">
+                            <span class="badge @bCls me-1">@pTxt</span>
+                            <strong class="text-dark">@item.Title</strong>
+                            @if (!string.IsNullOrWhiteSpace(item.Location))
+                            {
+                                <span class="text-muted ms-1">• 📍 @item.Location</span>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(item.TimeRange))
+                            {
+                                <span class="text-muted ms-1">(@item.TimeRange)</span>
+                            }
+                        </div>
+                    }
+                </div>
             }
         </div>
     </div>
+}
 
-    @if (User.IsInRole("Admin"))
-    {
-        <div class="d-flex gap-2">
-            <a asp-controller="Periods" asp-action="Index" class="btn btn-outline-secondary">@Lang.T("Quản lý Tiết học", "Manage Periods")</a>
-            <a asp-action="Create" class="btn btn-primary">@Lang.T("+ Xếp lịch / Ghép lớp", "+ Add / Merge Schedule")</a>
+@* ================= PHẦN 1: TIÊU ĐỀ & THANH HÀNH ĐỘNG THEO VAI TRÒ ================= *@
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
+    <div>
+        <h2 class="text-primary fw-bold mb-0">
+            @Lang.T("Thời Khóa Biểu Tuần", "Weekly Timetable")
+            @if (isStudent && !string.IsNullOrEmpty(ViewBag.StudentClass))
+            {
+                <span class="badge bg-info text-dark ms-1 fs-6">@Lang.T("Lớp", "Class") @ViewBag.StudentClass</span>
+            }
+            @if (isClassLeader)
+            {
+                <span class="badge bg-warning text-dark ms-1 fs-6">⭐ @Lang.T("Cán bộ lớp", "Class Leader")</span>
+            }
+        </h2>
+        <div class="text-secondary small fw-semibold mt-1">
+            📅 @Lang.T("Từ ngày", "From") <strong class="text-dark">@weekStart.ToString("dd/MM/yyyy")</strong>
+            @Lang.T("đến ngày", "to") <strong class="text-dark">@weekEnd.ToString("dd/MM/yyyy")</strong>
         </div>
-    }
+    </div>
+
+    <div class="d-flex flex-wrap gap-2">
+        @if (isAdmin)
+        {
+            <a asp-controller="ExcelImport" asp-action="Index" class="btn btn-outline-success btn-sm">🤖 @Lang.T("AI Import Excel", "AI Excel Import")</a>
+            <a asp-action="Create" class="btn btn-primary btn-sm fw-semibold">@Lang.T("+ Xếp lịch / Ghép lớp", "+ Add / Merge Schedule")</a>
+        }
+        @if (isTeacher)
+        {
+            var teacherHr = ViewBag.TeacherHomeroomClasses as List<string> ?? new List<string>();
+            <a asp-controller="MakeupRequests" asp-action="Create" class="btn btn-warning btn-sm fw-semibold">📝 @Lang.T("+ Đăng ký dạy bù", "+ Request Makeup")</a>
+            if (teacherHr.Any())
+            {
+                <a asp-controller="ClassActivities" asp-action="Create" class="btn btn-success btn-sm fw-semibold">🎉 @Lang.T("+ Hoạt động lớp CN", "+ Homeroom Activity")</a>
+            }
+        }
+        @if (isClassLeader)
+        {
+            <a asp-controller="ClassActivities" asp-action="Create" class="btn btn-success btn-sm fw-semibold">🎉 @Lang.T("+ Hoạt động ngoài giờ", "+ Class Activity")</a>
+        }
+        @if (isTeacher || isStudent)
+        {
+            <button type="button" class="btn btn-outline-secondary btn-sm fw-semibold" onclick="openPersonalModal('@DateTime.Today.ToString("yyyy-MM-dd")', 11, 13)">
+                📌 @Lang.T("+ Thêm lịch tự do", "+ Personal Event")
+            </button>
+        }
+    </div>
 </div>
 
+@* ================= THỐNG KÊ NHANH CHO GIẢNG VIÊN ================= *@
+@if (isTeacher)
+{
+    var hrClasses = ViewBag.TeacherHomeroomClasses as List<string> ?? new List<string>();
+    <div class="row g-2 mb-3">
+        <div class="col-6 col-md-3">
+            <div class="card border-0 shadow-sm bg-white p-2 text-center">
+                <div class="small text-muted">@Lang.T("Buổi dạy tuần này", "Sessions This Week")</div>
+                <div class="fs-4 fw-bold text-primary">@(ViewBag.TeacherSessionCount ?? 0)</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="card border-0 shadow-sm bg-white p-2 text-center">
+                <div class="small text-muted">@Lang.T("Tổng số tiết dạy", "Total Periods")</div>
+                <div class="fs-4 fw-bold text-success">@(ViewBag.TeacherPeriodCount ?? 0)</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="card border-0 shadow-sm bg-white p-2 text-center">
+                <div class="small text-muted">@Lang.T("Buổi dạy bù", "Makeup Sessions")</div>
+                <div class="fs-4 fw-bold text-warning">@(ViewBag.TeacherMakeupCount ?? 0)</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="card border-0 shadow-sm bg-white p-2 text-center">
+                <div class="small text-muted">@Lang.T("Chủ nhiệm lớp", "Homeroom Class")</div>
+                <div class="fw-bold text-dark mt-1">@(hrClasses.Any() ? string.Join(", ", hrClasses) : "-")</div>
+            </div>
+        </div>
+    </div>
+}
+
 @* ================= PHẦN 2: ĐIỀU HƯỚNG TUẦN & BỘ LỌC ================= *@
-<div class="card shadow-sm mb-4 bg-light">
-    <div class="card-body">
-        @* Hàng điều hướng tuần lễ *@
-        <div class="d-flex flex-wrap justify-content-between align-items-center pb-3 mb-3 border-bottom gap-2">
-            <div class="btn-group" role="group">
-                <a asp-action="Index"
-                   asp-route-className="@ViewBag.SelectedClass"
-                   asp-route-teacherId="@ViewBag.SelectedTeacherId"
-                   asp-route-roomId="@ViewBag.SelectedRoomId"
-                   asp-route-weekDate="@prevWeekStr"
-                   class="btn btn-outline-primary btn-sm">
-                    @Lang.T("◀ Tuần trước", "◀ Prev Week")
-                </a>
-                <a asp-action="Index"
-                   asp-route-className="@ViewBag.SelectedClass"
-                   asp-route-teacherId="@ViewBag.SelectedTeacherId"
-                   asp-route-roomId="@ViewBag.SelectedRoomId"
-                   asp-route-weekDate="@todayStr"
-                   class="btn btn-primary btn-sm fw-semibold">
-                    @Lang.T("Hôm nay", "Today") (@DateTime.Today.ToString("dd/MM/yyyy"))
-                </a>
-                <a asp-action="Index"
-                   asp-route-className="@ViewBag.SelectedClass"
-                   asp-route-teacherId="@ViewBag.SelectedTeacherId"
-                   asp-route-roomId="@ViewBag.SelectedRoomId"
-                   asp-route-weekDate="@nextWeekStr"
-                   class="btn btn-outline-primary btn-sm">
-                    @Lang.T("Tuần sau ▶", "Next Week ▶")
-                </a>
+<div class="card shadow-sm border-0 mb-3 bg-white">
+    <div class="card-body py-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-center pb-2 mb-2 border-bottom gap-2">
+            <div class="btn-group btn-group-sm" role="group">
+                <a asp-action="Index" asp-route-className="@ViewBag.SelectedClass" asp-route-teacherId="@ViewBag.SelectedTeacherId" asp-route-roomId="@ViewBag.SelectedRoomId" asp-route-weekDate="@prevWeekStr" class="btn btn-outline-primary">@Lang.T("◀ Tuần trước", "◀ Prev")</a>
+                <a asp-action="Index" asp-route-className="@ViewBag.SelectedClass" asp-route-teacherId="@ViewBag.SelectedTeacherId" asp-route-roomId="@ViewBag.SelectedRoomId" asp-route-weekDate="@todayStr" class="btn btn-primary fw-semibold">@Lang.T("Hôm nay", "Today")</a>
+                <a asp-action="Index" asp-route-className="@ViewBag.SelectedClass" asp-route-teacherId="@ViewBag.SelectedTeacherId" asp-route-roomId="@ViewBag.SelectedRoomId" asp-route-weekDate="@nextWeekStr" class="btn btn-outline-primary">@Lang.T("Tuần sau ▶", "Next ▶")</a>
             </div>
 
             <form asp-action="Index" method="get" class="d-flex align-items-center gap-2">
                 <input type="hidden" name="className" value="@ViewBag.SelectedClass" />
                 <input type="hidden" name="teacherId" value="@ViewBag.SelectedTeacherId" />
                 <input type="hidden" name="roomId" value="@ViewBag.SelectedRoomId" />
-                <label class="small fw-bold text-secondary mb-0 text-nowrap">@Lang.T("Chọn ngày:", "Pick date:")</label>
-                <input type="date" name="weekDate" value="@currentWeekStr" class="form-control form-control-sm" style="width: 155px;" onchange="this.form.submit()" />
+                <label class="small fw-bold text-secondary mb-0 text-nowrap">@Lang.T("Chọn ngày:", "Date:")</label>
+                <input type="date" name="weekDate" value="@currentWeekStr" class="form-control form-control-sm" style="width: 145px;" onchange="this.form.submit()" />
             </form>
         </div>
 
-        @* Hàng bộ lọc Lớp / Giảng viên / Phòng *@
-        <form asp-action="Index" method="get" class="row g-3 align-items-end">
+        <form asp-action="Index" method="get" class="row g-2 align-items-end">
             <input type="hidden" name="weekDate" value="@currentWeekStr" />
+            <input type="hidden" name="viewAll" value="true" />
 
-            @if (!User.IsInRole("Student"))
+            @if (!isStudent)
             {
-                <div class="col-md-3">
-                    <label class="form-label fw-bold">@Lang.T("Lọc theo Lớp", "Filter by Class")</label>
-                    <select name="className" class="form-select">
+                <div class="col-12 col-md-3">
+                    <label class="form-label small fw-bold mb-1">@Lang.T("Lọc theo Lớp (xem lịch trống)", "Filter by Class")</label>
+                    <select name="className" class="form-select form-select-sm">
                         <option value="">@Lang.T("-- Tất cả các lớp --", "-- All classes --")</option>
                         @foreach (string cls in classList)
                         {
@@ -185,53 +314,50 @@
                 </div>
             }
 
-            <div class="col-md-4">
-                <label class="form-label fw-bold">@Lang.T("Lọc theo Giảng viên", "Filter by Lecturer")</label>
-                <select name="teacherId" class="form-select" asp-items="ViewBag.TeacherList">
-                    <option value="">@Lang.T("-- Tất cả giảng viên --", "-- All lecturers --")</option>
+            <div class="col-6 col-md-3">
+                <label class="form-label small fw-bold mb-1">@Lang.T("Giảng viên", "Lecturer")</label>
+                <select name="teacherId" class="form-select form-select-sm" asp-items="ViewBag.TeacherList">
+                    <option value="">@Lang.T("-- Tất cả GV --", "-- All --")</option>
                 </select>
             </div>
 
-            <div class="col-md-3">
-                <label class="form-label fw-bold">@Lang.T("Lọc theo Phòng học", "Filter by Room")</label>
-                <select name="roomId" class="form-select" asp-items="ViewBag.RoomList">
-                    <option value="">@Lang.T("-- Tất cả phòng học --", "-- All rooms --")</option>
+            <div class="col-6 col-md-3">
+                <label class="form-label small fw-bold mb-1">@Lang.T("Phòng học", "Room")</label>
+                <select name="roomId" class="form-select form-select-sm" asp-items="ViewBag.RoomList">
+                    <option value="">@Lang.T("-- Tất cả phòng --", "-- All --")</option>
                 </select>
             </div>
 
-            <div class="col-md-2 d-flex gap-2">
-                <button type="submit" class="btn btn-success flex-grow-1">@Lang.T("Lọc", "Filter")</button>
-                <a asp-action="Index" asp-route-weekDate="@currentWeekStr" class="btn btn-outline-secondary">@Lang.T("Xóa lọc", "Reset")</a>
+            <div class="col-12 col-md-3 d-flex gap-1">
+                <button type="submit" class="btn btn-success btn-sm flex-grow-1">@Lang.T("Lọc", "Filter")</button>
+                <a asp-action="Index" asp-route-weekDate="@currentWeekStr" class="btn btn-outline-secondary btn-sm">@Lang.T("Mặc định", "Reset")</a>
             </div>
         </form>
+
+        @* Chú thích màu sắc trực quan *@
+        <div class="d-flex flex-wrap gap-2 mt-2 pt-2 border-top small">
+            <span><span class="badge bg-primary">&nbsp;</span> @Lang.T("Lịch cố định", "Regular")</span>
+            <span><span class="badge bg-warning text-dark">&nbsp;</span> @Lang.T("Lịch dạy bù (Ưu tiên)", "Makeup (Priority)")</span>
+            <span><span class="badge bg-success">&nbsp;</span> @Lang.T("Hoạt động lớp", "Class Activity")</span>
+            <span><span class="badge bg-secondary">&nbsp;</span> @Lang.T("Lịch tự do cá nhân", "Personal")</span>
+            <span><span class="badge bg-danger">&nbsp;</span> @Lang.T("Trùng lịch bù", "Conflict")</span>
+        </div>
     </div>
 </div>
 
-@if (ViewBag.IsStudent == true && !Model.Any())
-{
-    <div class="alert alert-info">
-        @if (Lang.IsEnglish)
-        {
-            <span>No classes scheduled for class <strong>@ViewBag.StudentClass</strong> during week <strong>@weekStart.ToString("dd/MM/yyyy") – @weekEnd.ToString("dd/MM/yyyy")</strong>.</span>
-        }
-        else
-        {
-            <span>Tuần <strong>@weekStart.ToString("dd/MM/yyyy") – @weekEnd.ToString("dd/MM/yyyy")</strong> hiện chưa có lịch học nào cho lớp <strong>@ViewBag.StudentClass</strong>.</span>
-        }
-    </div>
-}
-
-@* ================= PHẦN 3: BẢNG LƯỚI THỜI KHÓA BIỂU ================= *@
-<div class="table-responsive">
-    <table class="table table-bordered align-middle text-center">
+@* ================= PHẦN 3A: GIAO DIỆN MÁY TÍNH (DESKTOP GRID 3 BUỔI) ================= *@
+<div class="d-none d-lg-block table-responsive shadow-sm rounded bg-white">
+    <table class="table table-bordered align-middle text-center mb-0">
         <thead class="table-dark">
             <tr>
-                <th style="width: 12%;" class="align-middle">@Lang.T("Tiết / Thứ", "Period / Day")</th>
-                @for (int day = 2; day <= 7; day++)
+                <th style="width: 10%;">@Lang.T("Tiết / Thứ", "Period / Day")</th>
+                @for (int day = 2; day <= 8; day++)
                 {
                     var colDate = weekStart.AddDays(day - 2);
                     bool isToday = colDate.Date == DateTime.Today;
-                    <th style="width: 14.6%; @(isToday ? "background-color: #1d4ed8;" : "")">
+                    bool isSunday = day == 8;
+                    string thBg = isToday ? "background-color: #1d4ed8;" : (isSunday ? "background-color: #3b2f4a;" : "");
+                    <th style="width: 12.85%; @thBg">
                         <div>
                             @Lang.DayName(day)
                             @if (isToday)
@@ -250,29 +376,34 @@
             @for (int pIdx = 0; pIdx < periods.Count; pIdx++)
             {
                 var period = periods[pIdx];
-                bool isFirstAfternoonRow = period.PeriodNumber >= 6 && (pIdx == 0 || periods[pIdx - 1].PeriodNumber < 6);
-                string rowStyle = isFirstAfternoonRow ? "border-top: 3px solid #6c757d;" : "";
+                bool isSessionStart = (period.PeriodNumber == 6 && (pIdx == 0 || periods[pIdx - 1].PeriodNumber < 6))
+                                   || (period.PeriodNumber == 11 && (pIdx == 0 || periods[pIdx - 1].PeriodNumber < 11));
+                string rowClass = isSessionStart ? "tt-session-divider" : "";
 
-                <tr style="@rowStyle">
+                <tr class="@rowClass">
                     <td class="bg-light fw-bold py-2">
                         <div>
                             @Lang.PeriodDisplay(period.PeriodName, period.PeriodNumber)
                             @if (period.PeriodNumber <= 5)
                             {
-                                <span class="badge bg-warning text-dark ms-1" style="font-size: 0.65rem;">@Lang.T("Sáng", "Morning")</span>
+                                <span class="badge bg-warning text-dark ms-1" style="font-size: 0.62rem;">@Lang.T("Sáng", "AM")</span>
+                            }
+                            else if (period.PeriodNumber <= 10)
+                            {
+                                <span class="badge bg-info text-dark ms-1" style="font-size: 0.62rem;">@Lang.T("Chiều", "PM")</span>
                             }
                             else
                             {
-                                <span class="badge bg-info text-dark ms-1" style="font-size: 0.65rem;">@Lang.T("Chiều", "Afternoon")</span>
+                                <span class="badge bg-dark ms-1" style="font-size: 0.62rem;">@Lang.T("Tối", "Eve")</span>
                             }
                         </div>
                         @if (!string.IsNullOrEmpty(period.TimeRange))
                         {
-                            <div class="small text-muted fw-normal">@period.TimeRange</div>
+                            <div class="small text-muted fw-normal" style="font-size: 0.75rem;">@period.TimeRange</div>
                         }
                     </td>
 
-                    @for (int day = 2; day <= 7; day++)
+                    @for (int day = 2; day <= 8; day++)
                     {
                         if (skipCells.Contains((day, period.PeriodNumber)))
                         {
@@ -281,87 +412,164 @@
 
                         var colDate = weekStart.AddDays(day - 2);
                         bool isTodayCol = colDate.Date == DateTime.Today;
+                        bool isSundayCol = day == 8;
 
                         if (startCellMap.TryGetValue((day, period.PeriodNumber), out var cellData))
                         {
-                            <td rowspan="@cellData.RowSpan" class="p-2 align-middle" style="background-color: #eef5ff;">
-                                @foreach (var item in cellData.Items)
+                            <td rowspan="@cellData.RowSpan" class="p-2 align-top tt-cell-occupied">
+                                @foreach (var entry in cellData.Items)
                                 {
-                                    var pWord = Lang.T("Tiết", "Period");
-                                    var periodBadge = item.StartPeriod == item.EndPeriod
-                                        ? $"{pWord} {item.StartPeriod}"
-                                        : $"{pWord} {item.StartPeriod} → {item.EndPeriod}";
-                                    var spanTime = GetSpanTimeText(item.StartPeriod, item.EndPeriod);
-                                    var itemClasses = item.GetClassList();
+                                    var pWord = Lang.T("Tiết", "P");
+                                    var periodBadge = entry.StartP == entry.EndP ? $"{pWord}{entry.StartP}" : $"{pWord}{entry.StartP}→{entry.EndP}";
+                                    var spanTime = GetSpanTimeText(entry.StartP, entry.EndP);
 
-                                    <div class="card @(item.IsCombinedClass ? "border-warning border-2" : "border-primary") mb-2 text-start shadow-sm">
-                                        <div class="card-body p-2">
-                                            <div class="d-flex justify-content-between align-items-start gap-1">
-                                                <div class="fw-bold text-primary small">@item.Subject?.SubjectName</div>
-                                                @if (item.IsCombinedClass)
+                                    if (entry.Kind == "Makeup" || entry.Kind == "Regular")
+                                    {
+                                        var item = entry.Sched!;
+                                        var itemClasses = item.GetClassList();
+                                        bool isMakeup = entry.Kind == "Makeup";
+
+                                        <div class="card @(isMakeup ? "tt-card-makeup" : "tt-card-regular") mb-2 text-start shadow-sm border-0">
+                                            <div class="card-body p-2">
+                                                <div class="d-flex justify-content-between align-items-start gap-1">
+                                                    <div class="fw-bold @(isMakeup ? "text-danger" : "text-primary") small">@item.Subject?.SubjectName</div>
+                                                    @if (isMakeup)
+                                                    {
+                                                        <span class="badge bg-warning text-dark" style="font-size: 0.65rem;">⚡ @Lang.T("Học bù", "Makeup")</span>
+                                                    }
+                                                    else if (item.IsCombinedClass)
+                                                    {
+                                                        <span class="badge bg-warning text-dark" style="font-size: 0.65rem;">👥 @Lang.T($"Ghép {itemClasses.Count}", $"Merged {itemClasses.Count}")</span>
+                                                    }
+                                                </div>
+                                                <div class="mt-1 d-flex flex-wrap gap-1">
+                                                    <span class="badge bg-dark">@periodBadge</span>
+                                                    <span class="badge bg-success">@item.Room?.RoomName</span>
+                                                    @foreach (var cls in itemClasses)
+                                                    {
+                                                        <span class="badge bg-primary">@cls</span>
+                                                    }
+                                                </div>
+                                                @if (!string.IsNullOrEmpty(spanTime))
                                                 {
-                                                    <span class="badge bg-warning text-dark text-nowrap" style="font-size: 0.65rem;">
-                                                        👥 @Lang.T($"Học ghép ({itemClasses.Count} lớp)", $"Combined ({itemClasses.Count})")
-                                                    </span>
+                                                    <div class="small text-secondary mt-1" style="font-size: 0.75rem;">🕒 @spanTime</div>
+                                                }
+                                                <div class="small text-dark mt-1" style="font-size: 0.78rem;">@Lang.T("GV:", "Lec:") @item.Teacher?.FullName</div>
+                                                @if (!string.IsNullOrEmpty(item.Note))
+                                                {
+                                                    <div class="small text-muted fst-italic" style="font-size: 0.75rem;">(@item.Note)</div>
+                                                }
+                                                @if (isAdmin)
+                                                {
+                                                    <div class="mt-2 pt-1 border-top d-flex flex-wrap justify-content-end gap-1">
+                                                        <button type="button" class="btn btn-outline-primary btn-sm py-0 px-1" style="font-size: 0.72rem;"
+                                                                data-schedule-id="@item.ScheduleId" data-subject="@(item.Subject?.SubjectName ?? "")" data-classes="@item.ClassName"
+                                                                onclick="openJoinClassModal(this)">
+                                                            @Lang.T("+ Ghép", "+ Merge")
+                                                        </button>
+                                                        <a asp-action="Edit" asp-route-id="@item.ScheduleId" class="btn btn-outline-warning btn-sm py-0 px-1" style="font-size: 0.72rem;">@Lang.T("Sửa", "Edit")</a>
+                                                        <a asp-action="Delete" asp-route-id="@item.ScheduleId" class="btn btn-outline-danger btn-sm py-0 px-1" style="font-size: 0.72rem;">@Lang.T("Xóa", "Del")</a>
+                                                    </div>
                                                 }
                                             </div>
-
-                                            <div class="mt-1 d-flex flex-wrap gap-1">
-                                                <span class="badge bg-dark">@periodBadge</span>
-                                                <span class="badge bg-success">@item.Room?.RoomName</span>
-                                            </div>
-
-                                            <div class="mt-1 d-flex flex-wrap gap-1">
-                                                @foreach (var cls in itemClasses)
-                                                {
-                                                    <span class="badge bg-primary">@cls</span>
-                                                }
-                                            </div>
-
-                                            @if (!string.IsNullOrEmpty(spanTime))
-                                            {
-                                                <div class="small text-secondary mt-1">🕒 @spanTime</div>
-                                            }
-
-                                            <div class="small text-dark mt-1">@Lang.T("GV:", "Lecturer:") @item.Teacher?.FullName</div>
-
-                                            @if (item.StartDate.HasValue || item.EndDate.HasValue)
-                                            {
-                                                <div class="small text-muted mt-1" style="font-size: 0.75rem;">
-                                                    📅 @(item.StartDate?.ToString("dd/MM/yyyy") ?? "...") → @(item.EndDate?.ToString("dd/MM/yyyy") ?? "...")
-                                                </div>
-                                            }
-
-                                            @if (!string.IsNullOrEmpty(item.Note))
-                                            {
-                                                <div class="small text-muted fst-italic">(@item.Note)</div>
-                                            }
-
-                                            @if (User.IsInRole("Admin"))
-                                            {
-                                                <div class="mt-2 pt-1 border-top d-flex flex-wrap justify-content-end gap-1">
-                                                    <button type="button"
-                                                            class="btn btn-outline-primary btn-sm py-0 px-1"
-                                                            style="font-size: 0.75rem;"
-                                                            data-schedule-id="@item.ScheduleId"
-                                                            data-subject="@(item.Subject?.SubjectName ?? "")"
-                                                            data-classes="@item.ClassName"
-                                                            onclick="openJoinClassModal(this)">
-                                                        @Lang.T("+ Ghép lớp", "+ Merge")
-                                                    </button>
-                                                    <a asp-action="Edit" asp-route-id="@item.ScheduleId" class="btn btn-outline-warning btn-sm py-0 px-1" style="font-size: 0.75rem;">@Lang.T("Sửa", "Edit")</a>
-                                                    <a asp-action="Delete" asp-route-id="@item.ScheduleId" class="btn btn-outline-danger btn-sm py-0 px-1" style="font-size: 0.75rem;">@Lang.T("Xóa", "Delete")</a>
-                                                </div>
-                                            }
                                         </div>
-                                    </div>
+                                    }
+                                    else if (entry.Kind == "Activity")
+                                    {
+                                        var act = entry.Act!;
+                                        <div class="card tt-card-activity mb-2 text-start shadow-sm border-0">
+                                            <div class="card-body p-2">
+                                                <div class="fw-bold text-success small">🎉 @act.Title</div>
+                                                <div class="mt-1 d-flex flex-wrap gap-1">
+                                                    <span class="badge bg-dark">@periodBadge</span>
+                                                    @if (!string.IsNullOrWhiteSpace(act.CustomLocation))
+                                                    {
+                                                        <span class="badge bg-secondary">📍 @act.CustomLocation</span>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="badge bg-success">🚪 @act.Room?.RoomName</span>
+                                                    }
+                                                    <span class="badge bg-info text-dark">@act.ActivityType</span>
+                                                    @if (act.ParticipantScope == "Selected")
+                                                    {
+                                                        <span class="badge bg-warning text-dark">🎯 @Lang.T("Nhóm chỉ định", "Selected")</span>
+                                                    }
+                                                </div>
+                                                <div class="small text-secondary mt-1" style="font-size: 0.75rem;">
+                                                    @Lang.T("Lớp:", "Class:") @(act.SchoolClass?.ClassCode)
+                                                    @if (!string.IsNullOrWhiteSpace(act.ParticipantNote))
+                                                    {
+                                                        <span> • @act.ParticipantNote</span>
+                                                    }
+                                                </div>
+                                            </div>
+                                        </div>
+                                    }
+                                    else if (entry.Kind == "Personal")
+                                    {
+                                        var pev = entry.Personal!;
+                                        <div class="card @(pev.IsConflictWithMakeup ? "tt-card-conflict" : "tt-card-personal") mb-2 text-start shadow-sm">
+                                            <div class="card-body p-2">
+                                                <div class="d-flex justify-content-between align-items-start gap-1">
+                                                    <div class="fw-bold @(pev.IsConflictWithMakeup ? "text-danger" : "text-secondary") small">
+                                                        @(pev.IsConflictWithMakeup ? "⚠️" : "📌") @pev.Title
+                                                    </div>
+                                                    <span class="badge bg-secondary" style="font-size: 0.65rem;">@periodBadge</span>
+                                                </div>
+                                                @if (pev.IsConflictWithMakeup)
+                                                {
+                                                    <div class="small text-danger fw-semibold mt-1" style="font-size: 0.72rem;">
+                                                        @Lang.T("Trùng lịch học bù! Hãy dời lịch cá nhân.", "Conflicts with Makeup Class! Please move.")
+                                                    </div>
+                                                }
+                                                @if (!string.IsNullOrWhiteSpace(pev.Location))
+                                                {
+                                                    <div class="small text-dark mt-1" style="font-size: 0.75rem;">📍 @pev.Location</div>
+                                                }
+                                                @if (!string.IsNullOrEmpty(pev.Note))
+                                                {
+                                                    <div class="small text-muted" style="font-size: 0.75rem;">@pev.Note</div>
+                                                }
+                                                <div class="mt-1 pt-1 border-top d-flex justify-content-end gap-1">
+                                                    <button type="button" class="btn btn-outline-primary btn-sm py-0 px-1" style="font-size: 0.7rem;"
+                                                            data-id="@pev.Id"
+                                                            data-title="@pev.Title"
+                                                            data-location="@(pev.Location ?? "")"
+                                                            data-date="@pev.TargetDate.ToString("yyyy-MM-dd")"
+                                                            data-start="@pev.StartPeriod"
+                                                            data-end="@pev.EndPeriod"
+                                                            onclick="openMovePersonalModal(this)">
+                                                        @Lang.T("Dời", "Move")
+                                                    </button>
+                                                    <form asp-controller="PersonalEvents" asp-action="Delete" method="post" class="d-inline">
+                                                        <input type="hidden" name="id" value="@pev.Id" />
+                                                        <input type="hidden" name="returnWeekDate" value="@currentWeekStr" />
+                                                        <button type="submit" class="btn btn-outline-danger btn-sm py-0 px-1" style="font-size: 0.7rem;">@Lang.T("Xóa", "Del")</button>
+                                                    </form>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    }
                                 }
                             </td>
                         }
                         else
                         {
-                            <td class="p-2 align-middle" style="height: 58px; background-color: @(isTodayCol ? "#f8fafc" : "#ffffff");">
-                                <span class="text-muted small">-</span>
+                            <td class="p-1 align-middle @(isTodayCol ? "tt-cell-today" : (isSundayCol ? "tt-cell-sunday" : "tt-cell-empty"))" style="height: 46px;">
+                                @if (isTeacher || isStudent)
+                                {
+                                    <button type="button"
+                                            class="btn btn-link btn-sm text-muted text-decoration-none p-0 opacity-50"
+                                            title="@Lang.T("Thêm lịch tự do cá nhân", "Add personal event")"
+                                            onclick="openPersonalModal('@colDate.ToString("yyyy-MM-dd")', @period.PeriodNumber, @period.PeriodNumber)">
+                                        +
+                                    </button>
+                                }
+                                else
+                                {
+                                    <span class="text-muted small">-</span>
+                                }
                             </td>
                         }
                     }
@@ -371,16 +579,310 @@
     </table>
 </div>
 
-@* ================= MODAL GHÉP THÊM LỚP HỌC CHUNG NHANH CHO ADMIN ================= *@
-@if (User.IsInRole("Admin"))
+@* ================= PHẦN 3B: GIAO DIỆN ĐIỆN THOẠI (MOBILE DAY-TABS AGENDA) ================= *@
+<div class="d-lg-none">
+    <div class="d-flex overflow-auto gap-2 pb-2 mb-3">
+        @for (int day = 2; day <= 8; day++)
+        {
+            var colDate = weekStart.AddDays(day - 2);
+            bool isActive = day == defaultMobileDay;
+            var shortDay = day == 8 ? Lang.T("CN", "Sun") : Lang.T($"T{day}", Lang.DayName(day).Substring(0, 3));
+            <button type="button"
+                    class="btn @(day == 8 ? "btn-outline-secondary" : "btn-outline-primary") btn-sm mobile-day-pill @(isActive ? "active" : "")"
+                    data-mobile-day="@day"
+                    onclick="selectMobileDay(@day)">
+                <div class="fw-bold">@shortDay</div>
+                <div style="font-size: 0.72rem;">@colDate.ToString("dd/MM")</div>
+            </button>
+        }
+    </div>
+
+    @for (int day = 2; day <= 8; day++)
+    {
+        var colDate = weekStart.AddDays(day - 2);
+        var dayEntries = allEntries.Where(e => e.Day == day).OrderBy(e => e.StartP).ThenBy(e => e.Priority).ToList();
+        <div class="mobile-day-panel @(day == defaultMobileDay ? "" : "d-none")" id="mobile-day-@day">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <h6 class="fw-bold text-primary mb-0">@Lang.DayName(day) — @colDate.ToString("dd/MM/yyyy")</h6>
+                @if (isTeacher || isStudent)
+                {
+                    <button type="button" class="btn btn-outline-secondary btn-sm" onclick="openPersonalModal('@colDate.ToString("yyyy-MM-dd")', 11, 13)">
+                        + @Lang.T("Lịch tự do", "Personal")
+                    </button>
+                }
+            </div>
+
+            @if (!dayEntries.Any())
+            {
+                <div class="card border-0 shadow-sm p-4 text-center text-muted">
+                    @Lang.T("Không có lịch học nào trong ngày này.", "No events scheduled for this day.")
+                </div>
+            }
+            else
+            {
+                foreach (var entry in dayEntries)
+                {
+                    var pWord = Lang.T("Tiết", "Period");
+                    var periodBadge = entry.StartP == entry.EndP ? $"{pWord} {entry.StartP}" : $"{pWord} {entry.StartP} → {entry.EndP}";
+                    var sessionLabel = entry.StartP <= 5 ? Lang.T("Sáng", "Morning") : (entry.StartP <= 10 ? Lang.T("Chiều", "Afternoon") : Lang.T("Tối", "Evening"));
+                    var spanTime = GetSpanTimeText(entry.StartP, entry.EndP);
+
+                    if (entry.Kind == "Makeup" || entry.Kind == "Regular")
+                    {
+                        var item = entry.Sched!;
+                        bool isMakeup = entry.Kind == "Makeup";
+                        <div class="card @(isMakeup ? "tt-card-makeup" : "tt-card-regular") shadow-sm border-0 mb-2">
+                            <div class="card-body p-3">
+                                <div class="d-flex justify-content-between align-items-start">
+                                    <div class="fw-bold @(isMakeup ? "text-danger" : "text-primary")">@item.Subject?.SubjectName</div>
+                                    <span class="badge @(isMakeup ? "bg-warning text-dark" : "bg-dark")">@sessionLabel • @periodBadge</span>
+                                </div>
+                                <div class="mt-2 d-flex flex-wrap gap-1">
+                                    @if (isMakeup)
+                                    {
+                                        <span class="badge bg-warning text-dark">⚡ @Lang.T("Học bù", "Makeup")</span>
+                                    }
+                                    <span class="badge bg-success">@item.Room?.RoomName</span>
+                                    @foreach (var cls in item.GetClassList())
+                                    {
+                                        <span class="badge bg-primary">@cls</span>
+                                    }
+                                </div>
+                                <div class="small text-secondary mt-2">
+                                    🕒 @spanTime &nbsp;|&nbsp; 👨‍🏫 @item.Teacher?.FullName
+                                </div>
+                                @if (isAdmin)
+                                {
+                                    <div class="mt-2 pt-2 border-top d-flex gap-2">
+                                        <a asp-action="Edit" asp-route-id="@item.ScheduleId" class="btn btn-outline-warning btn-sm">@Lang.T("Sửa", "Edit")</a>
+                                        <a asp-action="Delete" asp-route-id="@item.ScheduleId" class="btn btn-outline-danger btn-sm">@Lang.T("Xóa", "Delete")</a>
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                    }
+                    else if (entry.Kind == "Activity")
+                    {
+                        var act = entry.Act!;
+                        <div class="card tt-card-activity shadow-sm border-0 mb-2">
+                            <div class="card-body p-3">
+                                <div class="d-flex justify-content-between">
+                                    <strong class="text-success">🎉 @act.Title</strong>
+                                    <span class="badge bg-dark">@periodBadge</span>
+                                </div>
+                                <div class="small text-secondary mt-1">
+                                    @act.ActivityType • @(!string.IsNullOrWhiteSpace(act.CustomLocation) ? $"📍 {act.CustomLocation}" : $"🚪 {act.Room?.RoomName}") • 🕒 @spanTime
+                                    @if (act.ParticipantScope == "Selected")
+                                    {
+                                        <span class="badge bg-warning text-dark ms-1">🎯 @Lang.T("Nhóm chỉ định", "Selected")</span>
+                                    }
+                                </div>
+                            </div>
+                        </div>
+                    }
+                    else if (entry.Kind == "Personal")
+                    {
+                        var pev = entry.Personal!;
+                        <div class="card @(pev.IsConflictWithMakeup ? "tt-card-conflict" : "tt-card-personal") shadow-sm mb-2">
+                            <div class="card-body p-3">
+                                <div class="d-flex justify-content-between">
+                                    <strong class="@(pev.IsConflictWithMakeup ? "text-danger" : "text-secondary")">
+                                        @(pev.IsConflictWithMakeup ? "⚠️" : "📌") @pev.Title
+                                    </strong>
+                                    <span class="badge bg-secondary">@periodBadge</span>
+                                </div>
+                                @if (pev.IsConflictWithMakeup)
+                                {
+                                    <div class="small text-danger fw-semibold mt-1">@Lang.T("Trùng lịch học bù mới!", "Conflicts with Makeup Class!")</div>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(pev.Location))
+                                {
+                                    <div class="small text-dark mt-1">📍 @pev.Location</div>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(pev.Note))
+                                {
+                                    <div class="small text-muted mt-1">@pev.Note</div>
+                                }
+                                <div class="mt-2 d-flex gap-2">
+                                    <button type="button" class="btn btn-outline-primary btn-sm"
+                                            data-id="@pev.Id"
+                                            data-title="@pev.Title"
+                                            data-location="@(pev.Location ?? "")"
+                                            data-date="@pev.TargetDate.ToString("yyyy-MM-dd")"
+                                            data-start="@pev.StartPeriod"
+                                            data-end="@pev.EndPeriod"
+                                            onclick="openMovePersonalModal(this)">
+                                        @Lang.T("Dời lịch", "Move")
+                                    </button>
+                                    <form asp-controller="PersonalEvents" asp-action="Delete" method="post" class="d-inline">
+                                        <input type="hidden" name="id" value="@pev.Id" />
+                                        <input type="hidden" name="returnWeekDate" value="@currentWeekStr" />
+                                        <button type="submit" class="btn btn-outline-danger btn-sm">@Lang.T("Xóa", "Delete")</button>
+                                    </form>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                }
+            }
+        </div>
+    }
+</div>
+
+@* ================= MODAL THÊM / DỜI LỊCH TỰ DO CÁ NHÂN (GV & SV) ================= *@
+@if (isTeacher || isStudent)
 {
-    <div class="modal fade" id="joinClassModal" tabindex="-1" aria-hidden="true">
+    <div class="modal fade" id="personalEventModal" tabindex="-1">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <form asp-controller="PersonalEvents" asp-action="Create" method="post">
+                    <div class="modal-header">
+                        <h5 class="modal-title text-primary">📌 @Lang.T("Thêm lịch tự do cá nhân", "Add Personal Free-Time Event")</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body" id="personalModalBody">
+                        <input type="hidden" name="returnWeekDate" value="@currentWeekStr" />
+
+                        @* KHUNG AI ĐỌC ẢNH TIN NHẮN / CTRL+V / DÁN CHỮ TRONG MODAL LỊCH TỰ DO *@
+                        <div class="border border-info rounded p-2 mb-3 bg-info-subtle bg-opacity-25">
+                            <div class="small fw-bold text-primary mb-1">
+                                📷 @Lang.T("AI Đọc ảnh tin nhắn / Ctrl+V / Dán chữ để điền nhanh", "AI Read Screenshot / Ctrl+V / Text to Auto-fill")
+                            </div>
+                            <div class="row g-1 align-items-center">
+                                <div class="col-7">
+                                    <input type="file" id="aiPevFile" accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt" class="form-control form-control-sm" />
+                                </div>
+                                <div class="col-5">
+                                    <button type="button" id="btnAiPevExtract" class="btn btn-primary btn-sm w-100 fw-semibold" onclick="runAiPevExtract()">
+                                        ✨ @Lang.T("AI Tự điền", "AI Auto-fill")
+                                    </button>
+                                </div>
+                                <div class="col-12 mt-1">
+                                    <textarea id="aiPevText" rows="2" class="form-control form-control-sm"
+                                              placeholder="@Lang.T("Hoặc dán nội dung tin nhắn / bấm Ctrl+V dán ảnh chụp màn hình vào đây...", "Or paste text / press Ctrl+V to paste a screenshot here...")"></textarea>
+                                </div>
+                            </div>
+                            <div id="aiPevPasteInfo" class="small text-primary fw-semibold mt-1 d-none"></div>
+                            <div id="aiPevStatus" class="small mt-1 d-none"></div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">@Lang.T("Nội dung lịch cá nhân", "Event Title") <span class="text-danger">*</span></label>
+                            <input name="title" id="pevTitle" class="form-control" placeholder="@Lang.T("VD: Tự học tiếng Anh, Họp nhóm, Làm thêm...", "e.g. Self-study, Group meeting...")" required />
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">📍 @Lang.T("Địa điểm (tùy chọn)", "Location (optional)")</label>
+                            <input name="location" id="pevLocation" class="form-control" placeholder="@Lang.T("VD: Thư viện, Phòng tự học C6, Quán cafe, Online...", "e.g. Library, Study room, Cafe, Online...")" />
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">@Lang.T("Ngày", "Date")</label>
+                            <input name="targetDate" id="pevDate" type="date" class="form-control" required />
+                        </div>
+                        <div class="mb-2">
+                            <span class="small fw-bold text-secondary">@Lang.T("Chọn nhanh khung tiết:", "Quick presets:")</span>
+                            <div class="btn-group btn-group-sm flex-wrap gap-1 mt-1">
+                                <button type="button" class="btn btn-outline-primary" onclick="setPevRange(1, 4)">1→4</button>
+                                <button type="button" class="btn btn-outline-primary" onclick="setPevRange(1, 5)">1→5</button>
+                                <button type="button" class="btn btn-outline-info text-dark" onclick="setPevRange(6, 9)">6→9</button>
+                                <button type="button" class="btn btn-outline-info text-dark" onclick="setPevRange(6, 10)">6→10</button>
+                                <button type="button" class="btn btn-outline-dark" onclick="setPevRange(11, 13)">11→13</button>
+                            </div>
+                        </div>
+                        <div class="row mb-3">
+                            <div class="col-6">
+                                <label class="form-label fw-bold">@Lang.T("Từ tiết", "Start Period")</label>
+                                <select name="startPeriod" id="pevStart" class="form-select" onchange="syncPevEnd('pevStart','pevEnd')">
+                                    @foreach (var p in periods)
+                                    {
+                                        <option value="@p.PeriodNumber">@Lang.PeriodDisplay(p.PeriodName, p.PeriodNumber) (@p.TimeRange)</option>
+                                    }
+                                </select>
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label fw-bold">@Lang.T("Đến tiết", "End Period")</label>
+                                <select name="endPeriod" id="pevEnd" class="form-select">
+                                    @foreach (var p in periods)
+                                    {
+                                        <option value="@p.PeriodNumber">@Lang.PeriodDisplay(p.PeriodName, p.PeriodNumber) (@p.TimeRange)</option>
+                                    }
+                                </select>
+                            </div>
+                        </div>
+                        <div class="mb-2">
+                            <label class="form-label fw-bold">@Lang.T("Ghi chú (tùy chọn)", "Note (optional)")</label>
+                            <input name="note" id="pevNote" class="form-control" />
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">@Lang.T("Hủy", "Cancel")</button>
+                        <button type="submit" class="btn btn-primary">@Lang.T("Lưu lịch cá nhân", "Save Event")</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="movePersonalModal" tabindex="-1">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <form asp-controller="PersonalEvents" asp-action="Move" method="post">
+                    <div class="modal-header">
+                        <h5 class="modal-title text-primary">🔄 @Lang.T("Dời lịch cá nhân", "Reschedule Personal Event")</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body">
+                        <input type="hidden" name="id" id="movePevId" />
+                        <input type="hidden" name="returnWeekDate" value="@currentWeekStr" />
+                        <p class="fw-bold mb-2" id="movePevTitle"></p>
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">📍 @Lang.T("Địa điểm (tùy chọn)", "Location (optional)")</label>
+                            <input name="location" id="movePevLocation" class="form-control" placeholder="@Lang.T("VD: Thư viện, Phòng tự học, Online...", "e.g. Library, Study room, Online...")" />
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">@Lang.T("Ngày mới", "New Date")</label>
+                            <input name="targetDate" id="movePevDate" type="date" class="form-control" required />
+                        </div>
+                        <div class="row">
+                            <div class="col-6">
+                                <label class="form-label fw-bold">@Lang.T("Từ tiết", "Start")</label>
+                                <select name="startPeriod" id="movePevStart" class="form-select">
+                                    @foreach (var p in periods)
+                                    {
+                                        <option value="@p.PeriodNumber">@Lang.PeriodDisplay(p.PeriodName, p.PeriodNumber)</option>
+                                    }
+                                </select>
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label fw-bold">@Lang.T("Đến tiết", "End")</label>
+                                <select name="endPeriod" id="movePevEnd" class="form-select">
+                                    @foreach (var p in periods)
+                                    {
+                                        <option value="@p.PeriodNumber">@Lang.PeriodDisplay(p.PeriodName, p.PeriodNumber)</option>
+                                    }
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">@Lang.T("Hủy", "Cancel")</button>
+                        <button type="submit" class="btn btn-primary">@Lang.T("Cập nhật", "Update")</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+}
+
+@* ================= MODAL GHÉP LỚP NHANH CHO ADMIN ================= *@
+@if (isAdmin)
+{
+    <div class="modal fade" id="joinClassModal" tabindex="-1">
         <div class="modal-dialog">
             <div class="modal-content">
                 <form asp-action="JoinClass" method="post">
                     <div class="modal-header">
                         <h5 class="modal-title text-primary">👥 @Lang.T("Ghép thêm lớp học chung", "Merge Combined Class")</h5>
-                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                     </div>
                     <div class="modal-body">
                         <input type="hidden" name="scheduleId" id="joinScheduleId" />
@@ -389,31 +891,34 @@
                         <input type="hidden" name="teacherId" value="@ViewBag.SelectedTeacherId" />
                         <input type="hidden" name="roomId" value="@ViewBag.SelectedRoomId" />
 
-                        <div class="mb-2">
-                            <strong>@Lang.T("Môn học:", "Subject:")</strong> <span id="joinSubjectName" class="text-primary fw-semibold"></span>
-                        </div>
-                        <div class="mb-3">
-                            <strong>@Lang.T("Lớp hiện tại:", "Current classes:")</strong> <span id="joinCurrentClasses" class="badge bg-secondary"></span>
-                        </div>
+                        <div class="mb-2"><strong>@Lang.T("Môn học:", "Subject:")</strong> <span id="joinSubjectName" class="text-primary fw-semibold"></span></div>
+                        <div class="mb-3"><strong>@Lang.T("Lớp hiện tại:", "Current classes:")</strong> <span id="joinCurrentClasses" class="badge bg-secondary"></span></div>
+
+                        @if (classList.Any())
+                        {
+                            <div class="mb-3">
+                                <label class="form-label fw-bold small">@Lang.T("Tick chọn nhiều lớp muốn ghép chung (có thể ghép 2, 3, 4+ lớp):", "Check classes to merge together (2, 3, 4+ classes):")</label>
+                                <div class="border rounded p-2 bg-light" style="max-height: 150px; overflow-y: auto;">
+                                    @foreach (var cls in classList)
+                                    {
+                                        <div class="form-check">
+                                            <input class="form-check-input join-class-cb" type="checkbox" name="selectedClasses" value="@cls" id="join_cb_@cls.GetHashCode()" />
+                                            <label class="form-check-label small" for="join_cb_@cls.GetHashCode()">@cls</label>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        }
 
                         <div class="mb-2">
-                            <label class="form-label fw-bold">@Lang.T("Nhập tên lớp muốn ghép chung", "Enter class name(s) to merge")</label>
-                            <input type="text"
-                                   name="newClassName"
-                                   id="joinNewClassInput"
-                                   list="modalClassSuggestions"
-                                   class="form-control"
-                                   placeholder="@Lang.T("VD: CNTT-K21B (nhiều lớp cách nhau dấu phẩy)", "e.g. CNTT-K21B (comma-separated for multiple)")"
-                                   required />
+                            <label class="form-label fw-bold small">@Lang.T("Hoặc nhập thêm tên lớp khác (cách nhau dấu phẩy / dấu +):", "Or type additional class name(s) (comma or + separated):")</label>
+                            <input type="text" name="newClassName" id="joinNewClassInput" list="modalClassSuggestions" class="form-control form-control-sm" placeholder="@Lang.T("VD: CNTT K23A QT, CNTT K24M", "e.g. Class B, Class C")" />
                             <datalist id="modalClassSuggestions">
                                 @foreach (var cls in classList)
                                 {
                                     <option value="@cls"></option>
                                 }
                             </datalist>
-                            <div class="form-text">
-                                @Lang.T("Hệ thống sẽ tự kiểm tra xem lớp được ghép có bị trùng ca học môn khác không trước khi gộp.", "The system automatically checks for schedule conflicts before merging.")
-                            </div>
                         </div>
                     </div>
                     <div class="modal-footer">
@@ -424,19 +929,137 @@
             </div>
         </div>
     </div>
+}
 
-    @section Scripts {
-        <script>
-            function openJoinClassModal(btn) {
-                document.getElementById('joinScheduleId').value = btn.getAttribute('data-schedule-id');
-                document.getElementById('joinSubjectName').textContent = btn.getAttribute('data-subject');
-                document.getElementById('joinCurrentClasses').textContent = btn.getAttribute('data-classes');
-                const input = document.getElementById('joinNewClassInput');
-                input.value = '';
-                const modal = new bootstrap.Modal(document.getElementById('joinClassModal'));
-                modal.show();
-                setTimeout(() => input.focus(), 300);
+@section Scripts {
+    <script>
+        function selectMobileDay(day) {
+            document.querySelectorAll('.mobile-day-pill').forEach(b => b.classList.remove('active'));
+            document.querySelectorAll('.mobile-day-panel').forEach(p => p.classList.add('d-none'));
+            const btn = document.querySelector(`.mobile-day-pill[data-mobile-day="${day}"]`);
+            const panel = document.getElementById(`mobile-day-${day}`);
+            if (btn) btn.classList.add('active');
+            if (panel) panel.classList.remove('d-none');
+        }
+
+        function openPersonalModal(dateStr, startP, endP) {
+            const d = document.getElementById('pevDate');
+            const s = document.getElementById('pevStart');
+            const e = document.getElementById('pevEnd');
+            if (d) d.value = dateStr;
+            if (s) s.value = startP;
+            if (e) e.value = endP;
+            new bootstrap.Modal(document.getElementById('personalEventModal')).show();
+        }
+
+        function setPevRange(startP, endP) {
+            const s = document.getElementById('pevStart');
+            const e = document.getElementById('pevEnd');
+            if (s) s.value = startP;
+            if (e) e.value = endP;
+        }
+
+        function syncPevEnd(startId, endId) {
+            const s = document.getElementById(startId);
+            const e = document.getElementById(endId);
+            if (s && e && parseInt(e.value) < parseInt(s.value)) {
+                e.value = s.value;
             }
-        </script>
-    }
+        }
+
+        function openMovePersonalModal(btn) {
+            document.getElementById('movePevId').value = btn.getAttribute('data-id') || '';
+            document.getElementById('movePevTitle').textContent = btn.getAttribute('data-title') || '';
+            const locEl = document.getElementById('movePevLocation');
+            if (locEl) locEl.value = btn.getAttribute('data-location') || '';
+            document.getElementById('movePevDate').value = btn.getAttribute('data-date') || '';
+            document.getElementById('movePevStart').value = btn.getAttribute('data-start') || '1';
+            document.getElementById('movePevEnd').value = btn.getAttribute('data-end') || '1';
+            new bootstrap.Modal(document.getElementById('movePersonalModal')).show();
+        }
+
+        let pastedPevBlob = null;
+        document.getElementById('personalModalBody')?.addEventListener('paste', function (e) {
+            const items = e.clipboardData?.items || [];
+            for (const item of items) {
+                if (item.type && item.type.startsWith('image/')) {
+                    pastedPevBlob = item.getAsFile();
+                    const info = document.getElementById('aiPevPasteInfo');
+                    if (info) {
+                        info.textContent = '📋 Đã nhận ảnh từ Clipboard (Ctrl+V) — bấm "AI Tự điền"!';
+                        info.classList.remove('d-none');
+                    }
+                    break;
+                }
+            }
+        });
+
+        async function runAiPevExtract() {
+            const statusEl = document.getElementById('aiPevStatus');
+            const btn = document.getElementById('btnAiPevExtract');
+            const fileInput = document.getElementById('aiPevFile');
+            const textInput = document.getElementById('aiPevText');
+            const token = document.querySelector('#personalEventModal input[name="__RequestVerificationToken"]')?.value || '';
+
+            const fd = new FormData();
+            fd.append('__RequestVerificationToken', token);
+            if (fileInput?.files?.length > 0) {
+                fd.append('mediaFile', fileInput.files[0]);
+            } else if (pastedPevBlob) {
+                fd.append('mediaFile', pastedPevBlob, 'pasted.png');
+            }
+            fd.append('messageText', textInput?.value || '');
+
+            btn.disabled = true;
+            statusEl.className = 'small text-primary mt-1';
+            statusEl.textContent = '⏳ Đang phân tích ảnh/tin nhắn...';
+            statusEl.classList.remove('d-none');
+
+            try {
+                const resp = await fetch('@Url.Action("ExtractFromMedia", "PersonalEvents")', { method: 'POST', body: fd });
+                const data = await resp.json();
+                if (!data.success) {
+                    statusEl.className = 'small text-danger fw-semibold mt-1';
+                    statusEl.textContent = '⚠️ ' + (data.errorMessage || 'Không đọc được lịch cá nhân.');
+                    return;
+                }
+                if (data.title) document.getElementById('pevTitle').value = data.title;
+                if (data.location !== undefined && data.location !== null) document.getElementById('pevLocation').value = data.location;
+                if (data.targetDate) document.getElementById('pevDate').value = data.targetDate;
+                if (data.startPeriod) document.getElementById('pevStart').value = data.startPeriod;
+                if (data.endPeriod) document.getElementById('pevEnd').value = data.endPeriod;
+                if (data.note) document.getElementById('pevNote').value = data.note;
+
+                statusEl.className = 'small text-success fw-semibold mt-1';
+                statusEl.textContent = data.message;
+            } catch (err) {
+                statusEl.className = 'small text-danger mt-1';
+                statusEl.textContent = '❌ Lỗi: ' + err.message;
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', function () {
+            const params = new URLSearchParams(window.location.search);
+            if (params.get('openPersonalEvent') === '1' && document.getElementById('personalEventModal')) {
+                openPersonalModal('@DateTime.Today.ToString("yyyy-MM-dd")', 11, 13);
+            }
+        });
+
+        function openJoinClassModal(btn) {
+            document.getElementById('joinScheduleId').value = btn.getAttribute('data-schedule-id');
+            document.getElementById('joinSubjectName').textContent = btn.getAttribute('data-subject');
+            const currentRaw = btn.getAttribute('data-classes') || '';
+            document.getElementById('joinCurrentClasses').textContent = currentRaw;
+            const currentList = currentRaw.split(/[,;+]/).map(x => x.trim().toLowerCase()).filter(Boolean);
+            document.querySelectorAll('.join-class-cb').forEach(cb => {
+                cb.checked = false;
+                cb.disabled = currentList.includes(cb.value.trim().toLowerCase());
+            });
+            const input = document.getElementById('joinNewClassInput');
+            if (input) input.value = '';
+            new bootstrap.Modal(document.getElementById('joinClassModal')).show();
+        }
+    </script>
 }

@@ -1,0 +1,340 @@
+@model TimetableApp.Models.ClassActivityRequest
+
+@{
+    ViewData["Title"] = Lang.T("Đăng ký Hoạt động ngoài giờ", "Register Class Activity");
+    var leaderClass = ViewBag.LeaderClass as TimetableApp.Models.SchoolClass;
+    var allowedClasses = ViewBag.AllowedClasses as List<TimetableApp.Models.SchoolClass> ?? new List<TimetableApp.Models.SchoolClass>();
+    var classStudents = ViewBag.ClassStudents as List<TimetableApp.Models.User> ?? new List<TimetableApp.Models.User>();
+    var selectedIds = ViewBag.SelectedParticipantIds as List<int> ?? Model.GetParticipantUserIdList();
+}
+
+<div class="row justify-content-center">
+    <div class="col-lg-11 col-xl-10">
+        <div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-2 gap-2">
+            <div>
+                <h2 class="text-success fw-bold mb-0">🎉 @Lang.T($"Đăng ký Hoạt động ngoài giờ — Lớp {leaderClass?.ClassCode}", $"Register Activity — Class {leaderClass?.ClassCode}")</h2>
+                <div class="small text-muted">
+                    @Lang.T("Lớp trưởng, Bí thư và Giảng viên chủ nhiệm chịu trách nhiệm đăng ký — hoạt động sẽ tự động hiện lên Thời khóa biểu và gửi thông báo ngay (không cần chờ duyệt).", "Class Monitor, Secretary, and Homeroom Lecturer publish directly to the timetable and notify students immediately (no approval wait).")
+                </div>
+            </div>
+            <a asp-action="Index" class="btn btn-outline-secondary btn-sm">@Lang.T("← Quay lại danh sách", "← Back to list")</a>
+        </div>
+        <hr class="mt-2 mb-3" />
+
+        @if (allowedClasses.Count > 1)
+        {
+            <div class="card border-0 shadow-sm p-3 mb-3 bg-white">
+                <form method="get" asp-action="Create" class="d-flex flex-wrap align-items-center gap-2">
+                    <label class="fw-bold small mb-0">🏫 @Lang.T("Chọn lớp bạn phụ trách:", "Select Class:")</label>
+                    <select name="classId" class="form-select form-select-sm" style="max-width: 280px;" onchange="this.form.submit()">
+                        @foreach (var cls in allowedClasses)
+                        {
+                            <option value="@cls.ClassId" selected="@(leaderClass?.ClassId == cls.ClassId)">@cls.ClassCode</option>
+                        }
+                    </select>
+                </form>
+            </div>
+        }
+
+        @* KHUNG AI ĐỌC ẢNH CHỤP TIN NHẮN HOẠT ĐỘNG (ZALO / MESSENGER / CTRL+V) *@
+        <div class="card border-info shadow-sm mb-3 bg-white" id="aiActDropZone">
+            <div class="card-header bg-info-subtle text-dark fw-bold d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <span>📷 @Lang.T("AI Đọc ảnh chụp tin nhắn / Thông báo hoạt động (hỗ trợ Ctrl+V & dán chữ)", "AI Read Activity Message Screenshot (Ctrl+V & text supported)")</span>
+                <span class="badge bg-success">@Lang.T("Tự điền tên, giờ, địa điểm & gợi ý thành phần", "Auto-fill form & scope")</span>
+            </div>
+            <div class="card-body">
+                <div class="row g-3 align-items-end">
+                    <div class="col-md-5">
+                        <label class="form-label small fw-bold mb-1">📎 @Lang.T("Ảnh tin nhắn / file thông báo", "Screenshot or document")</label>
+                        <input type="file" id="aiActFile" accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt" class="form-control form-control-sm" />
+                        <div id="aiActPasteInfo" class="form-text text-primary fw-semibold d-none"></div>
+                    </div>
+                    <div class="col-md-5">
+                        <label class="form-label small fw-bold mb-1">💬 @Lang.T("Hoặc dán tin nhắn / Ctrl+V dán ảnh", "Or paste text / Ctrl+V image")</label>
+                        <textarea id="aiActText" rows="1" class="form-control form-control-sm" style="min-height: 33px;"
+                                  placeholder="@Lang.T("VD: Họp triển khai hoạt động 19h00 ngày 16/12 tại Hội trường đa năng...", "Paste activity text or Ctrl+V screenshot...")"></textarea>
+                    </div>
+                    <div class="col-md-2">
+                        <button type="button" id="btnAiActExtract" class="btn btn-primary btn-sm w-100 fw-semibold" style="height: 33px;" onclick="runAiActExtract()">
+                            ✨ @Lang.T("AI Đọc", "AI Read")
+                        </button>
+                    </div>
+                </div>
+                <div id="aiActStatus" class="mt-2 small d-none"></div>
+            </div>
+        </div>
+
+        @* Component Blazor Interactive Server tra cứu nhanh phòng học trống *@
+        <component type="typeof(TimeTableApp.Components.FreeRoomFinder)"
+                   render-mode="ServerPrerendered"
+                   param-IsEnglish="@Lang.IsEnglish" />
+
+        <form asp-action="Create" method="post" id="activityForm" class="card shadow-sm border-0 p-4 bg-white">
+            <input type="hidden" asp-for="ClassId" value="@(leaderClass?.ClassId ?? Model.ClassId)" />
+            <div asp-validation-summary="All" class="text-danger fw-bold mb-3"></div>
+
+            <div class="row">
+                <div class="col-md-5 mb-3">
+                    <label class="form-label fw-bold">@Lang.T("Loại hoạt động", "Activity Type")</label>
+                    <select asp-for="ActivityType" id="actType" class="form-select">
+                        <option value="Sinh hoạt lớp">@Lang.T("Sinh hoạt lớp", "Class Meeting")</option>
+                        <option value="Trao đổi học tập">@Lang.T("Trao đổi học tập", "Study Group")</option>
+                        <option value="Đại hội chi đoàn">@Lang.T("Đại hội chi đoàn", "Youth Union Congress")</option>
+                        <option value="Hoạt động CLB / Khác">@Lang.T("Hoạt động CLB / Khác", "Club / Other")</option>
+                    </select>
+                </div>
+
+                <div class="col-md-7 mb-3">
+                    <label class="form-label fw-bold">@Lang.T("Tên hoạt động", "Title") <span class="text-danger">*</span></label>
+                    <input asp-for="Title" id="actTitle" class="form-control" placeholder="@Lang.T("VD: Họp triển khai hoạt động tháng 12", "e.g. Monthly Class Meeting")" required />
+                </div>
+            </div>
+
+            <div class="row g-3 align-items-end mb-3">
+                <div class="col-md-4">
+                    <label class="form-label fw-bold mb-1">@Lang.T("Ngày tổ chức", "Date") <span class="text-danger">*</span></label>
+                    <input asp-for="TargetDate" id="actDate" type="date" class="form-control" required />
+                </div>
+
+                <div class="col-md-4">
+                    <label class="form-label fw-bold mb-1">🚪 @Lang.T("Phòng học (tùy chọn)", "School Room (optional)")</label>
+                    <select asp-for="RoomId" id="actRoomId" class="form-select" asp-items="ViewBag.Rooms">
+                        <option value="">@Lang.T("-- Không đặt phòng (dùng địa điểm bên cạnh) --", "-- None (use custom location) --")</option>
+                    </select>
+                </div>
+
+                <div class="col-md-4">
+                    <label class="form-label fw-bold mb-1">📍 @Lang.T("Hoặc Địa điểm khác", "Or Custom Location")</label>
+                    <input asp-for="CustomLocation" id="actCustomLoc" class="form-control"
+                           placeholder="@Lang.T("VD: Hội trường đa năng, Sân trường, Online...", "e.g. Multipurpose Hall, Online...")" />
+                </div>
+            </div>
+
+            <div class="card bg-light border-0 p-3 mb-3">
+                <div class="mb-2">
+                    <span class="small fw-bold text-secondary me-2">@Lang.T("Chọn nhanh khung tiết:", "Quick presets:")</span>
+                    <div class="btn-group btn-group-sm flex-wrap gap-1 mt-1">
+                        <button type="button" class="btn btn-outline-primary" onclick="setActRange(1, 4)">@Lang.T("Sáng (1→4)", "AM (1→4)")</button>
+                        <button type="button" class="btn btn-outline-primary" onclick="setActRange(1, 5)">@Lang.T("Sáng (1→5)", "AM (1→5)")</button>
+                        <button type="button" class="btn btn-outline-info text-dark" onclick="setActRange(6, 9)">@Lang.T("Chiều (6→9)", "PM (6→9)")</button>
+                        <button type="button" class="btn btn-outline-info text-dark" onclick="setActRange(6, 10)">@Lang.T("Chiều (6→10)", "PM (6→10)")</button>
+                        <button type="button" class="btn btn-outline-dark" onclick="setActRange(11, 13)">@Lang.T("Tối (11→13)", "Eve (11→13)")</button>
+                    </div>
+                </div>
+                <div class="row">
+                    <div class="col-6">
+                        <label class="form-label fw-bold small">@Lang.T("Từ tiết", "Start Period")</label>
+                        <select asp-for="StartPeriod" id="actStart" class="form-select" asp-items="ViewBag.StartPeriod" onchange="syncActEnd()"></select>
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label fw-bold small">@Lang.T("Đến tiết", "End Period")</label>
+                        <select asp-for="EndPeriod" id="actEnd" class="form-select" asp-items="ViewBag.EndPeriod"></select>
+                    </div>
+                </div>
+            </div>
+
+            @* PHẠM VI THAM GIA: TẤT CẢ SINH VIÊN LỚP HAY CHỈ ĐỊNH TỪNG SINH VIÊN *@
+            <div class="card border-success border-opacity-50 p-3 mb-3">
+                <label class="form-label fw-bold text-success mb-2">
+                    👥 @Lang.T("Thành phần sinh viên tham gia hoạt động", "Participating Students")
+                </label>
+                <div class="d-flex flex-wrap gap-4 mb-2">
+                    <div class="form-check">
+                        <input class="form-check-input" type="radio" name="ParticipantScope" id="scopeAll" value="All"
+                               checked="@(Model.ParticipantScope != "Selected")" onchange="toggleParticipantPicker()" />
+                        <label class="form-check-label fw-semibold" for="scopeAll">
+                            👥 @Lang.T($"Tất cả sinh viên trong lớp ({classStudents.Count} SV)", $"All Students in Class ({classStudents.Count})")
+                        </label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="radio" name="ParticipantScope" id="scopeSelected" value="Selected"
+                               checked="@(Model.ParticipantScope == "Selected")" onchange="toggleParticipantPicker()" />
+                        <label class="form-check-label fw-semibold" for="scopeSelected">
+                            🎯 @Lang.T("Chỉ những sinh viên được chọn tham gia (VD: 2 bạn đại diện, Bí thư, Phó bí thư...)", "Only Selected Students (e.g. 2 representatives, Secretary...)")
+                        </label>
+                    </div>
+                </div>
+
+                <div class="mb-2">
+                    <input asp-for="ParticipantNote" id="actParticipantNote" class="form-control form-control-sm"
+                           placeholder="@Lang.T("Ghi chú thành phần (tùy chọn — VD: Bí thư, Phó bí thư chi đoàn)", "Participant note (optional — e.g. Secretary, Vice-Secretary)")" />
+                </div>
+
+                <div id="participantChecklistBox" class="@(Model.ParticipantScope == "Selected" ? "" : "d-none") mt-2">
+                    <div class="d-flex justify-content-between align-items-center mb-2 gap-2">
+                        <input type="text" id="studentFilterInput" class="form-control form-control-sm" style="max-width: 280px;"
+                               placeholder="🔍 @Lang.T("Tìm tên hoặc mã sinh viên...", "Search student name or ID...")"
+                               oninput="filterStudentCheckboxes()" />
+                        <span class="badge bg-success" id="selectedStudentCounter">0 @Lang.T("đã chọn", "selected")</span>
+                    </div>
+                    <div class="border rounded p-2 bg-light" style="max-height: 200px; overflow-y: auto;">
+                        <div class="row g-1">
+                            @foreach (var st in classStudents)
+                            {
+                                bool isChecked = selectedIds.Contains(st.Id);
+                                bool isMon = leaderClass?.MonitorUserId == st.Id;
+                                bool isSec = leaderClass?.SecretaryUserId == st.Id;
+                                var labelName = string.IsNullOrWhiteSpace(st.FullName) ? st.Username : $"{st.FullName} ({st.Username})";
+                                <div class="col-md-6 student-pick-item" data-search="@($"{st.FullName} {st.Username}".ToLowerInvariant())">
+                                    <div class="form-check">
+                                        <input class="form-check-input st-part-cb" type="checkbox" name="selectedParticipantIds"
+                                               value="@st.Id" id="st_pick_@st.Id" checked="@isChecked" onchange="updateSelectedCounter()" />
+                                        <label class="form-check-label small" for="st_pick_@st.Id">
+                                            <strong>@labelName</strong>
+                                            @if (isMon)
+                                            {
+                                                <span class="badge bg-warning text-dark ms-1">⭐ LT</span>
+                                            }
+                                            @if (isSec)
+                                            {
+                                                <span class="badge bg-danger ms-1">🚩 BT</span>
+                                            }
+                                        </label>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                    <div class="form-text">
+                        @Lang.T("Chỉ những sinh viên được tick chọn mới hiện lịch hoạt động này trên Thời khóa biểu cá nhân và nhận thông báo nhắc lịch.", "Only checked students will see this activity on their timetable and receive notifications.")
+                    </div>
+                </div>
+            </div>
+
+            <div class="mb-3">
+                <label class="form-label fw-bold">@Lang.T("Nội dung chi tiết / Trang phục (tùy chọn)", "Description / Dress code (optional)")</label>
+                <textarea asp-for="Description" id="actDesc" rows="2" class="form-control"></textarea>
+            </div>
+
+            <div class="d-flex gap-2">
+                <button type="submit" class="btn btn-success fw-semibold px-4">✅ @Lang.T("Đăng ký & Lên lịch ngay", "Publish Activity Now")</button>
+                <a asp-action="Index" class="btn btn-secondary">@Lang.T("Quay lại", "Back")</a>
+            </div>
+        </form>
+    </div>
+</div>
+
+@section Scripts {
+    <script>
+        let pastedActBlob = null;
+
+        function setActRange(s, e) {
+            document.getElementById('actStart').value = s;
+            document.getElementById('actEnd').value = e;
+        }
+
+        function syncActEnd() {
+            const s = document.getElementById('actStart');
+            const e = document.getElementById('actEnd');
+            if (s && e && parseInt(e.value) < parseInt(s.value)) e.value = s.value;
+        }
+
+        function toggleParticipantPicker() {
+            const isSel = document.getElementById('scopeSelected')?.checked;
+            const box = document.getElementById('participantChecklistBox');
+            if (box) box.classList.toggle('d-none', !isSel);
+            updateSelectedCounter();
+        }
+
+        function filterStudentCheckboxes() {
+            const q = (document.getElementById('studentFilterInput')?.value || '').trim().toLowerCase();
+            document.querySelectorAll('.student-pick-item').forEach(el => {
+                const s = el.getAttribute('data-search') || '';
+                el.style.display = (!q || s.includes(q)) ? '' : 'none';
+            });
+        }
+
+        function updateSelectedCounter() {
+            const cnt = document.querySelectorAll('.st-part-cb:checked').length;
+            const badge = document.getElementById('selectedStudentCounter');
+            if (badge) badge.textContent = cnt + ' ' + @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Lang.T("đã chọn", "selected")));
+        }
+
+        document.getElementById('aiActDropZone')?.addEventListener('paste', function (e) {
+            const items = e.clipboardData?.items || [];
+            for (const item of items) {
+                if (item.type && item.type.startsWith('image/')) {
+                    pastedActBlob = item.getAsFile();
+                    const info = document.getElementById('aiActPasteInfo');
+                    if (info) {
+                        info.textContent = '📋 Đã nhận ảnh từ Clipboard (Ctrl+V) — bấm "AI Đọc" ngay!';
+                        info.classList.remove('d-none');
+                    }
+                    break;
+                }
+            }
+        });
+
+        async function runAiActExtract() {
+            const statusEl = document.getElementById('aiActStatus');
+            const btn = document.getElementById('btnAiActExtract');
+            const fileInput = document.getElementById('aiActFile');
+            const textInput = document.getElementById('aiActText');
+            const token = document.querySelector('#activityForm input[name="__RequestVerificationToken"]')?.value || '';
+
+            const fd = new FormData();
+            fd.append('__RequestVerificationToken', token);
+            fd.append('classId', '@(leaderClass?.ClassId ?? Model.ClassId)');
+            if (fileInput?.files?.length > 0) {
+                fd.append('mediaFile', fileInput.files[0]);
+            } else if (pastedActBlob) {
+                fd.append('mediaFile', pastedActBlob, 'pasted.png');
+            }
+            fd.append('messageText', textInput?.value || '');
+
+            btn.disabled = true;
+            statusEl.className = 'mt-2 alert alert-info py-2 small';
+            statusEl.textContent = '⏳ Đang phân tích ảnh/tin nhắn hoạt động...';
+            statusEl.classList.remove('d-none');
+
+            try {
+                const resp = await fetch('@Url.Action("ExtractFromMedia", "ClassActivities")', { method: 'POST', body: fd });
+                const data = await resp.json();
+
+                if (!data.success) {
+                    statusEl.className = 'mt-2 alert alert-warning py-2 small';
+                    statusEl.textContent = '⚠️ ' + (data.errorMessage || 'Không trích xuất được thông tin hoạt động.');
+                    return;
+                }
+
+                if (data.activityType) document.getElementById('actType').value = data.activityType;
+                if (data.title) document.getElementById('actTitle').value = data.title;
+                if (data.targetDate) document.getElementById('actDate').value = data.targetDate;
+                if (data.startPeriod) document.getElementById('actStart').value = data.startPeriod;
+                if (data.endPeriod) document.getElementById('actEnd').value = data.endPeriod;
+
+                if (data.roomId) {
+                    document.getElementById('actRoomId').value = data.roomId;
+                    document.getElementById('actCustomLoc').value = '';
+                } else {
+                    document.getElementById('actRoomId').value = '';
+                    document.getElementById('actCustomLoc').value = data.customLocation || '';
+                }
+
+                if (data.participantNote) document.getElementById('actParticipantNote').value = data.participantNote;
+                if (data.description) document.getElementById('actDesc').value = data.description;
+
+                if (data.participantScope === 'Selected') {
+                    document.getElementById('scopeSelected').checked = true;
+                } else {
+                    document.getElementById('scopeAll').checked = true;
+                }
+                toggleParticipantPicker();
+
+                let msg = data.message;
+                if (data.participantScope === 'Selected') {
+                    msg += ' 🎯 AI nhận thấy đây là hoạt động chỉ định thành phần — hãy tick chọn các bạn tham gia bên dưới!';
+                }
+                statusEl.className = 'mt-2 alert alert-success py-2 small fw-semibold';
+                statusEl.textContent = msg;
+            } catch (err) {
+                statusEl.className = 'mt-2 alert alert-danger py-2 small';
+                statusEl.textContent = '❌ Lỗi khi gọi AI: ' + err.message;
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        updateSelectedCounter();
+    </script>
+}

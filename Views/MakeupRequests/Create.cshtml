@@ -1,0 +1,476 @@
+@model TimetableApp.Models.MakeupRequest
+
+@{
+    ViewData["Title"] = Lang.T("Đăng ký Dạy Bù", "Request Makeup Class");
+    bool hasAssignedSubjects = ViewBag.HasAssignedSubjects is bool b && b;
+    int assignedCount = ViewBag.AssignedSubjectCount is int c ? c : 0;
+    var classList = ViewBag.ClassList as List<string> ?? new List<string>();
+}
+
+<div class="row justify-content-center">
+    <div class="col-lg-11 col-xl-10">
+        <div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-2 gap-2">
+            <h2 class="text-primary fw-bold mb-0">📝 @Lang.T("Đăng ký Lịch Dạy Bù", "Request Makeup Class")</h2>
+            <a asp-action="Index" class="btn btn-outline-secondary btn-sm">@Lang.T("← Quay lại danh sách", "← Back to list")</a>
+        </div>
+        <hr class="mt-2 mb-3" />
+
+@if (!hasAssignedSubjects)
+{
+    <div class="alert alert-warning shadow-sm">
+        <div class="fw-bold mb-1">⚠️ @Lang.T("Bạn chưa được phân công môn học nào!", "No subjects are assigned to your profile yet!")</div>
+        <div class="small">
+            @Lang.T(
+                "Hệ thống chỉ cho phép đăng ký dạy bù những môn học bạn trực tiếp phụ trách. Vui lòng liên hệ Admin để gán môn học cho bạn trong mục Quản lý Môn học hoặc Giảng viên.",
+                "You can only submit makeup class requests for subjects assigned to you. Please ask Admin to assign your subjects in Subjects or Lecturers management."
+            )
+        </div>
+    </div>
+}
+
+        @* ================= KHUNG AI ĐỌC ẢNH TIN NHẮN / ĐƠN PDF / WORD ================= *@
+        <div class="card border-info shadow-sm mb-3 bg-white" id="aiMakeupDropZone">
+            <div class="card-header bg-info-subtle text-dark fw-bold d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <span>🤖 @Lang.T("AI Đọc Đơn đổi lịch dạy (PDF / Word / Ảnh) hoặc Ảnh tin nhắn (Ctrl+V)", "AI Read Makeup Request (PDF / Word / Image) or Screenshot (Ctrl+V)")</span>
+                <span class="badge bg-primary">@Lang.T("Tự động điền form & gửi nhiều buổi", "Auto-fill & Multi-session")</span>
+            </div>
+            <div class="card-body">
+                <div class="row g-3 align-items-end">
+                    <div class="col-md-5">
+                        <label class="form-label small fw-bold mb-1">📎 @Lang.T("Ảnh tin nhắn / PDF / Word (.docx)", "Screenshot / PDF / Word (.docx)")</label>
+                        <input type="file" id="aiMakeupFile" accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt" class="form-control form-control-sm" />
+                        <div id="aiMakeupPasteInfo" class="form-text text-primary fw-semibold d-none"></div>
+                    </div>
+                    <div class="col-md-5">
+                        <label class="form-label small fw-bold mb-1">💬 @Lang.T("Hoặc dán tin nhắn / Ctrl+V dán ảnh", "Or paste text / Ctrl+V image")</label>
+                        <textarea id="aiMakeupText" rows="1" class="form-control form-control-sm" style="min-height: 33px;"
+                                  placeholder="@Lang.T("VD: Sáng T5 25/12 bù môn Web tiết 1-4 phòng C6.306...", "Paste message text or Ctrl+V screenshot...")"></textarea>
+                    </div>
+                    <div class="col-md-2">
+                        <button type="button" id="btnAiMakeupExtract" class="btn btn-primary btn-sm w-100 fw-semibold" style="height: 33px;" onclick="runAiMakeupExtract()" disabled="@(!hasAssignedSubjects)">
+                            ✨ @Lang.T("AI Đọc", "AI Read")
+                        </button>
+                    </div>
+                </div>
+                <div id="aiMakeupStatus" class="mt-2 small d-none"></div>
+
+                @* KHU VỰC HIỂN THỊ KHI AI ĐỌC RA NHIỀU BUỔI TỪ 1 ĐƠN PDF/WORD *@
+                <div id="aiMultiSessionsBox" class="mt-3 d-none">
+                    <div class="d-flex flex-wrap justify-content-between align-items-center mb-2 gap-2">
+                        <strong class="text-success small" id="aiMultiSessionsTitle"></strong>
+                        <form asp-action="CreateBatch" method="post" id="batchMakeupForm" class="d-inline">
+                            <div id="batchHiddenInputs"></div>
+                            <button type="submit" class="btn btn-success btn-sm fw-bold">
+                                🚀 @Lang.T("Gửi tất cả các buổi hợp lệ cùng lúc", "Submit All Valid Sessions")
+                            </button>
+                        </form>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table table-sm table-bordered align-middle mb-0 bg-light">
+                            <thead class="table-secondary">
+                                <tr>
+                                    <th>#</th>
+                                    <th>@Lang.T("Lớp", "Class(es)")</th>
+                                    <th>@Lang.T("Môn học", "Subject")</th>
+                                    <th>@Lang.T("Ngày & Tiết", "Date & Periods")</th>
+                                    <th>@Lang.T("Phòng", "Room")</th>
+                                    <th>@Lang.T("Thao tác", "Action")</th>
+                                </tr>
+                            </thead>
+                            <tbody id="aiMultiSessionsBody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        @* ================= FORM ĐĂNG KÝ DẠY BÙ ================= *@
+        <form asp-action="Create" method="post" id="makeupForm" class="card shadow-sm border-0 p-4 bg-white">
+            <div asp-validation-summary="All" class="text-danger fw-bold mb-3"></div>
+
+            @* PHẦN CHỌN 1 LỚP HOẶC GHÉP NHIỀU LỚP DẠY BÙ CHUNG *@
+            <div class="card border-primary border-opacity-25 p-3 mb-3">
+                <div class="d-flex justify-content-between align-items-center mb-1">
+                    <label class="form-label fw-bold text-primary mb-0">
+                        👥 @Lang.T("Chọn Lớp học (có thể ghép nhiều lớp học chung)", "Select Class(es) — supports merging multiple classes") <span class="text-danger">*</span>
+                    </label>
+                    <span id="mergeCountBadge" class="badge bg-warning text-dark d-none"></span>
+                </div>
+                <div class="form-text mb-2">
+                    @Lang.T(
+                        "Tick chọn 1 lớp hoặc nhiều lớp (2, 3, 4+ lớp) để dạy bù ghép chung cùng phòng học, hoặc nhập tên lớp mới bên dưới.",
+                        "Check 1 or multiple classes (2, 3, 4+ classes) to schedule a combined makeup session, or type a class name below."
+                    )
+                </div>
+
+                <input type="hidden" asp-for="ClassName" id="MakeupClassNameHidden" />
+
+                <div id="makeupClassChips" class="d-flex flex-wrap gap-2 mb-2"></div>
+
+                @if (classList.Any())
+                {
+                    <div class="mb-2">
+                        <input type="text" id="classFilterInput" class="form-control form-control-sm mb-2"
+                               placeholder="🔍 @Lang.T("Tìm nhanh tên lớp...", "Quick search class...")"
+                               oninput="filterClassCheckboxes()" />
+                        <div class="border rounded p-2 bg-light" style="max-height: 150px; overflow-y: auto;" id="classCheckboxList">
+                            <div class="row g-1">
+                                @foreach (var cls in classList)
+                                {
+                                    var cbId = "mk_cls_" + Math.Abs(cls.GetHashCode());
+                                    <div class="col-sm-6 class-cb-item" data-cls-lower="@cls.ToLowerInvariant()">
+                                        <div class="form-check">
+                                            <input class="form-check-input mk-class-cb" type="checkbox" value="@cls" id="@cbId" onchange="toggleClassCheckbox(this)" />
+                                            <label class="form-check-label small fw-semibold" for="@cbId">@cls</label>
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                    </div>
+                }
+
+                <div class="input-group input-group-sm">
+                    <input type="text"
+                           id="customClassInput"
+                           class="form-control"
+                           placeholder="@Lang.T("Hoặc nhập thêm lớp khác (VD: CNTT K24B) rồi bấm + Thêm", "Or type another class name and click + Add")" />
+                    <button type="button" class="btn btn-outline-primary fw-semibold" onclick="addCustomClass()">
+                        @Lang.T("+ Ghép thêm lớp", "+ Add Class")
+                    </button>
+                </div>
+            </div>
+
+            <div class="row">
+                <div class="col-md-6 mb-3">
+                    <label class="form-label fw-bold d-flex justify-content-between align-items-center">
+                        <span>@Lang.T("Môn học bạn phụ trách", "Your Assigned Subject") <span class="text-danger">*</span></span>
+                        <span class="badge bg-info text-dark">@assignedCount @Lang.T("môn", "subj")</span>
+                    </label>
+                    <select asp-for="SubjectId" id="mkSubjectId" class="form-select" asp-items="ViewBag.Subjects" required disabled="@(!hasAssignedSubjects)"></select>
+                    <div class="form-text text-muted">
+                        @Lang.T("Danh sách tự động lọc theo các môn bạn đang giảng dạy.", "Automatically filtered to subjects assigned to you.")
+                    </div>
+                </div>
+
+                <div class="col-md-6 mb-3">
+                    <label class="form-label fw-bold">@Lang.T("Phòng học", "Room") <span class="text-danger">*</span></label>
+                    <select asp-for="RoomId" id="mkRoomId" class="form-select" asp-items="ViewBag.Rooms" required></select>
+                </div>
+            </div>
+
+            <div class="row">
+                <div class="col-md-6 mb-3">
+                    <label class="form-label fw-bold">@Lang.T("Ngày dạy bù", "Makeup Date") <span class="text-danger">*</span></label>
+                    <input asp-for="TargetDate" id="mkTargetDate" type="date" class="form-control" required />
+                    <div class="form-text text-muted">
+                        @Lang.T("Hỗ trợ tất cả các ngày từ Thứ 2 đến Chủ nhật.", "Supports all days from Monday to Sunday.")
+                    </div>
+                </div>
+            </div>
+
+            <div class="card bg-light border-0 p-3 mb-3">
+                <div class="mb-2">
+                    <span class="small fw-bold text-secondary me-2">@Lang.T("Chọn nhanh khung tiết phổ biến:", "Quick select popular slots:")</span>
+                    <div class="btn-group btn-group-sm flex-wrap gap-1 mt-1">
+                        <button type="button" class="btn btn-outline-primary" onclick="setRange(1, 4)">@Lang.T("Sáng (1→4)", "AM (1→4)")</button>
+                        <button type="button" class="btn btn-outline-primary" onclick="setRange(1, 5)">@Lang.T("Sáng (1→5)", "AM (1→5)")</button>
+                        <button type="button" class="btn btn-outline-info text-dark" onclick="setRange(6, 9)">@Lang.T("Chiều (6→9)", "PM (6→9)")</button>
+                        <button type="button" class="btn btn-outline-info text-dark" onclick="setRange(6, 10)">@Lang.T("Chiều (6→10)", "PM (6→10)")</button>
+                        <button type="button" class="btn btn-outline-dark" onclick="setRange(11, 13)">@Lang.T("Tối (11→13)", "Eve (11→13)")</button>
+                    </div>
+                </div>
+                <div class="row">
+                    <div class="col-6">
+                        <label class="form-label fw-bold small">@Lang.T("Từ tiết", "Start Period")</label>
+                        <select asp-for="StartPeriod" id="mkStart" class="form-select" asp-items="ViewBag.StartPeriod" onchange="syncMkEnd()"></select>
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label fw-bold small">@Lang.T("Đến tiết", "End Period")</label>
+                        <select asp-for="EndPeriod" id="mkEnd" class="form-select" asp-items="ViewBag.EndPeriod"></select>
+                    </div>
+                </div>
+                <div class="form-text text-muted mt-1">
+                    @Lang.T("Nếu dạy lẻ (VD: 2 tiết), giảng viên tự chọn Từ tiết – Đến tiết ở 2 ô bên trên.", "For partial sessions (e.g. 2 periods), select Start and End periods manually above.")
+                </div>
+            </div>
+
+            <div class="mb-3">
+                <label class="form-label fw-bold">@Lang.T("Lý do / Ghi chú", "Reason / Note")</label>
+                <input asp-for="Reason" id="mkReason" class="form-control" placeholder="@Lang.T("VD: Bù buổi nghỉ ngày lễ...", "e.g. Makeup for holiday...")" />
+            </div>
+
+            <div class="d-flex gap-2">
+                <button type="submit" class="btn btn-warning fw-semibold px-4" disabled="@(!hasAssignedSubjects)">
+                    @Lang.T("Gửi yêu cầu giữ chỗ dạy bù", "Submit Makeup Request")
+                </button>
+                <a asp-action="Index" class="btn btn-secondary">@Lang.T("Quay lại", "Back")</a>
+            </div>
+        </form>
+    </div>
+</div>
+
+@section Scripts {
+    <script>
+        let mkClasses = [];
+        let pastedMakeupBlob = null;
+        let aiExtractedSessions = [];
+
+        const emptyMkClassMsg = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Lang.T("Vui lòng chọn ít nhất 1 lớp học!", "Please select at least one class!")));
+        const mergedLabelPrefix = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Lang.T("👥 Ghép ", "👥 Merged ")));
+        const mergedLabelSuffix = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Lang.T(" lớp", " classes")));
+
+        function initMkClasses() {
+            const hidden = document.getElementById('MakeupClassNameHidden');
+            if (hidden && hidden.value) {
+                hidden.value.split(/[,;+]/).forEach(c => {
+                    const t = c.trim();
+                    if (t && !mkClasses.some(x => x.toLowerCase() === t.toLowerCase())) {
+                        mkClasses.push(t);
+                    }
+                });
+            }
+            syncCheckboxesFromState();
+            renderMkChips();
+        }
+
+        function syncCheckboxesFromState() {
+            document.querySelectorAll('.mk-class-cb').forEach(cb => {
+                cb.checked = mkClasses.some(x => x.toLowerCase() === cb.value.trim().toLowerCase());
+            });
+        }
+
+        function toggleClassCheckbox(cb) {
+            const val = cb.value.trim();
+            if (cb.checked) {
+                if (!mkClasses.some(x => x.toLowerCase() === val.toLowerCase())) {
+                    mkClasses.push(val);
+                }
+            } else {
+                mkClasses = mkClasses.filter(x => x.toLowerCase() !== val.toLowerCase());
+            }
+            renderMkChips();
+        }
+
+        function addCustomClass() {
+            const input = document.getElementById('customClassInput');
+            if (!input || !input.value.trim()) return;
+            input.value.split(/[,;+]/).forEach(part => {
+                const t = part.trim();
+                if (t && !mkClasses.some(x => x.toLowerCase() === t.toLowerCase())) {
+                    mkClasses.push(t);
+                }
+            });
+            input.value = '';
+            syncCheckboxesFromState();
+            renderMkChips();
+        }
+
+        function removeMkChip(idx) {
+            mkClasses.splice(idx, 1);
+            syncCheckboxesFromState();
+            renderMkChips();
+        }
+
+        function renderMkChips() {
+            const container = document.getElementById('makeupClassChips');
+            const hidden = document.getElementById('MakeupClassNameHidden');
+            const badge = document.getElementById('mergeCountBadge');
+            if (!container || !hidden) return;
+
+            hidden.value = mkClasses.join(', ');
+            container.innerHTML = '';
+
+            if (badge) {
+                if (mkClasses.length > 1) {
+                    badge.textContent = mergedLabelPrefix + mkClasses.length + mergedLabelSuffix;
+                    badge.classList.remove('d-none');
+                } else {
+                    badge.classList.add('d-none');
+                }
+            }
+
+            mkClasses.forEach((cls, idx) => {
+                const chip = document.createElement('span');
+                chip.className = 'badge bg-primary d-inline-flex align-items-center gap-2 py-2 px-3';
+                chip.textContent = cls + ' ';
+
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'btn-close btn-close-white';
+                btn.style.fontSize = '0.6rem';
+                btn.onclick = () => removeMkChip(idx);
+
+                chip.appendChild(btn);
+                container.appendChild(chip);
+            });
+        }
+
+        function filterClassCheckboxes() {
+            const q = (document.getElementById('classFilterInput')?.value || '').trim().toLowerCase();
+            document.querySelectorAll('.class-cb-item').forEach(el => {
+                const name = el.getAttribute('data-cls-lower') || '';
+                el.style.display = (!q || name.includes(q)) ? '' : 'none';
+            });
+        }
+
+        document.getElementById('customClassInput')?.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter' || e.key === ',') {
+                e.preventDefault();
+                addCustomClass();
+            }
+        });
+
+        document.getElementById('makeupForm')?.addEventListener('submit', function (e) {
+            addCustomClass();
+            const hidden = document.getElementById('MakeupClassNameHidden');
+            if (!hidden || !hidden.value.trim()) {
+                e.preventDefault();
+                alert(emptyMkClassMsg);
+            }
+        });
+
+        function setRange(s, e) {
+            document.getElementById('mkStart').value = s;
+            document.getElementById('mkEnd').value = e;
+        }
+
+        function syncMkEnd() {
+            const s = document.getElementById('mkStart');
+            const e = document.getElementById('mkEnd');
+            if (s && e && parseInt(e.value) < parseInt(s.value)) {
+                e.value = s.value;
+            }
+        }
+
+        // Hỗ trợ Ctrl+V dán trực tiếp ảnh chụp màn hình vào khu vực AI
+        document.getElementById('aiMakeupDropZone')?.addEventListener('paste', function (e) {
+            const items = e.clipboardData?.items || [];
+            for (const item of items) {
+                if (item.type && item.type.startsWith('image/')) {
+                    pastedMakeupBlob = item.getAsFile();
+                    const info = document.getElementById('aiMakeupPasteInfo');
+                    if (info) {
+                        info.textContent = '📋 Đã nhận ảnh từ Clipboard (Ctrl+V) — bấm "AI Đọc" ngay!';
+                        info.classList.remove('d-none');
+                    }
+                    break;
+                }
+            }
+        });
+
+        function applyMakeupSessionToForm(sess) {
+            if (!sess) return;
+            if (Array.isArray(sess.classes) && sess.classes.length > 0) {
+                mkClasses = [...sess.classes];
+                syncCheckboxesFromState();
+                renderMkChips();
+            }
+            if (sess.subjectId) {
+                document.getElementById('mkSubjectId').value = sess.subjectId;
+            }
+            if (sess.roomId) {
+                document.getElementById('mkRoomId').value = sess.roomId;
+            }
+            if (sess.targetDate) {
+                document.getElementById('mkTargetDate').value = sess.targetDate;
+            }
+            if (sess.startPeriod) document.getElementById('mkStart').value = sess.startPeriod;
+            if (sess.endPeriod) document.getElementById('mkEnd').value = sess.endPeriod;
+            if (sess.reason) document.getElementById('mkReason').value = sess.reason;
+        }
+
+        async function runAiMakeupExtract() {
+            const statusEl = document.getElementById('aiMakeupStatus');
+            const btn = document.getElementById('btnAiMakeupExtract');
+            const fileInput = document.getElementById('aiMakeupFile');
+            const textInput = document.getElementById('aiMakeupText');
+            const token = document.querySelector('#makeupForm input[name="__RequestVerificationToken"]')?.value || '';
+
+            const fd = new FormData();
+            fd.append('__RequestVerificationToken', token);
+            if (fileInput?.files?.length > 0) {
+                fd.append('mediaFile', fileInput.files[0]);
+            } else if (pastedMakeupBlob) {
+                fd.append('mediaFile', pastedMakeupBlob, 'pasted.png');
+            }
+            fd.append('messageText', textInput?.value || '');
+
+            btn.disabled = true;
+            statusEl.className = 'mt-2 alert alert-info py-2 small';
+            statusEl.textContent = '⏳ Đang đọc và phân tích ảnh/file...';
+            statusEl.classList.remove('d-none');
+
+            try {
+                const resp = await fetch('@Url.Action("ExtractFromMedia", "MakeupRequests")', { method: 'POST', body: fd });
+                const data = await resp.json();
+
+                if (!data.success || !data.sessions || data.sessions.length === 0) {
+                    statusEl.className = 'mt-2 alert alert-warning py-2 small';
+                    statusEl.textContent = '⚠️ ' + (data.errorMessage || 'Không đọc được lịch dạy bù.');
+                    document.getElementById('aiMultiSessionsBox').classList.add('d-none');
+                    return;
+                }
+
+                aiExtractedSessions = data.sessions;
+                applyMakeupSessionToForm(aiExtractedSessions[0]);
+
+                let msg = data.message;
+                if (aiExtractedSessions[0].subjectNotAssignedWarning) {
+                    msg += ' ⚠️ Lưu ý: Môn học trong file có thể chưa khớp môn bạn phụ trách, hãy kiểm tra lại ô Môn học!';
+                }
+                statusEl.className = 'mt-2 alert alert-success py-2 small fw-semibold';
+                statusEl.textContent = msg;
+
+                const multiBox = document.getElementById('aiMultiSessionsBox');
+                if (aiExtractedSessions.length > 1) {
+                    document.getElementById('aiMultiSessionsTitle').textContent =
+                        `📚 Phát hiện ${aiExtractedSessions.length} buổi dạy bù trong đơn (đã điền sẵn buổi #1 vào form bên dưới, hoặc bấm gửi tất cả):`;
+                    const tbody = document.getElementById('aiMultiSessionsBody');
+                    const hiddenDiv = document.getElementById('batchHiddenInputs');
+                    tbody.innerHTML = '';
+                    hiddenDiv.innerHTML = '';
+
+                    aiExtractedSessions.forEach((s, i) => {
+                        const clsText = (s.classes || []).join(', ');
+                        const tr = document.createElement('tr');
+                        tr.innerHTML = `
+                            <td>${i + 1}</td>
+                            <td><span class="badge bg-primary">${clsText || '-'}</span></td>
+                            <td class="small fw-semibold">${s.subjectName || '-'}</td>
+                            <td class="small text-nowrap">${s.targetDate || ''} (Tiết ${s.startPeriod}→${s.endPeriod})</td>
+                            <td><span class="badge bg-success">${s.roomName || '-'}</span></td>
+                            <td><button type="button" class="btn btn-outline-primary btn-sm py-0" onclick="applyMakeupSessionToForm(aiExtractedSessions[${i}])">Điền vào form</button></td>`;
+                        tbody.appendChild(tr);
+
+                        const addH = (name, val) => {
+                            const inp = document.createElement('input');
+                            inp.type = 'hidden';
+                            inp.name = name;
+                            inp.value = val ?? '';
+                            hiddenDiv.appendChild(inp);
+                        };
+                        addH(`sessions[${i}].ClassName`, clsText);
+                        addH(`sessions[${i}].SubjectId`, s.subjectId || document.getElementById('mkSubjectId').value);
+                        addH(`sessions[${i}].RoomId`, s.roomId || document.getElementById('mkRoomId').value);
+                        addH(`sessions[${i}].TargetDate`, s.targetDate);
+                        addH(`sessions[${i}].StartPeriod`, s.startPeriod);
+                        addH(`sessions[${i}].EndPeriod`, s.endPeriod);
+                        addH(`sessions[${i}].Reason`, s.reason);
+                    });
+
+                    multiBox.classList.remove('d-none');
+                } else {
+                    multiBox.classList.add('d-none');
+                }
+            } catch (err) {
+                statusEl.className = 'mt-2 alert alert-danger py-2 small';
+                statusEl.textContent = '❌ Lỗi khi gọi AI: ' + err.message;
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        initMkClasses();
+    </script>
+}

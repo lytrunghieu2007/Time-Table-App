@@ -1,0 +1,144 @@
+@model TimetableApp.Models.SchoolClass
+
+@{
+    ViewData["Title"] = Lang.T($"Quản lý lớp {Model.ClassCode}", $"Manage Class {Model.ClassCode}");
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
+    <h2 class="text-primary mb-0">🏫 @Lang.T("Chi tiết & Phân quyền lớp", "Class Details & Roles"): <strong>@Model.ClassCode</strong></h2>
+    <div class="d-flex flex-wrap gap-2">
+        <a asp-action="ImportStudents" asp-route-targetClassId="@Model.ClassId" class="btn btn-success btn-sm fw-semibold">
+            🤖 @Lang.T("AI Import SV vào lớp này", "AI Import Students")
+        </a>
+        <a asp-action="Index" class="btn btn-secondary btn-sm">@Lang.T("← Danh sách lớp", "← Class List")</a>
+    </div>
+</div>
+
+@if (TempData["Success"] != null)
+{
+    <div class="alert alert-success alert-dismissible fade show">
+        @TempData["Success"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+
+<div class="row g-4">
+    @* Cột trái: Cài đặt GVCN, Lớp trưởng, Bí thư *@
+    <div class="col-lg-5">
+        <div class="card shadow-sm border-0">
+            <div class="card-header bg-primary text-white fw-bold">
+                ⚙️ @Lang.T("Cài đặt GVCN & Cán bộ lớp", "Homeroom Teacher & Student Leaders")
+            </div>
+            <div class="card-body">
+                <form asp-action="AssignRoles" method="post">
+                    <input type="hidden" name="classId" value="@Model.ClassId" />
+
+                    <div class="mb-3">
+                        <label class="form-label fw-bold">@Lang.T("Mã lớp", "Class Code")</label>
+                        <input name="classCode" value="@Model.ClassCode" class="form-control" required />
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label fw-bold">@Lang.T("Khoa / Viện", "Department")</label>
+                        <input name="department" value="@Model.Department" class="form-control" />
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label fw-bold">@Lang.T("Giảng viên chủ nhiệm (GVCN)", "Homeroom Teacher")</label>
+                        <select name="homeroomTeacherId" class="form-select" asp-items="ViewBag.Teachers">
+                            <option value="">@Lang.T("-- Chưa phân công --", "-- Unassigned --")</option>
+                        </select>
+                        <div class="form-text">@Lang.T("GVCN có quyền duyệt hoạt động ngoài giờ của lớp này.", "Homeroom teacher can approve extracurricular activities for this class.")</div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label fw-bold">⭐ @Lang.T("Lớp trưởng (Class Monitor)", "Class Monitor")</label>
+                        <select name="monitorUserId" class="form-select">
+                            <option value="">@Lang.T("-- Chọn sinh viên làm Lớp trưởng --", "-- Select Monitor --")</option>
+                            @foreach (var st in Model.Students)
+                            {
+                                <option value="@st.Id" selected="@(Model.MonitorUserId == st.Id)">
+                                    @(st.FullName ?? st.Username) (@st.Username)
+                                </option>
+                            }
+                        </select>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label fw-bold">🚩 @Lang.T("Bí thư chi đoàn (Secretary)", "Class Secretary")</label>
+                        <select name="secretaryUserId" class="form-select">
+                            <option value="">@Lang.T("-- Chọn sinh viên làm Bí thư --", "-- Select Secretary --")</option>
+                            @foreach (var st in Model.Students)
+                            {
+                                <option value="@st.Id" selected="@(Model.SecretaryUserId == st.Id)">
+                                    @(st.FullName ?? st.Username) (@st.Username)
+                                </option>
+                            }
+                        </select>
+                        <div class="form-text">@Lang.T("Chỉ Lớp trưởng và Bí thư mới có quyền đặt phòng hoạt động ngoài giờ cho lớp.", "Only Monitor and Secretary can request rooms for class activities.")</div>
+                    </div>
+
+                    <button type="submit" class="btn btn-success w-100 fw-semibold">
+                        @Lang.T("Lưu cài đặt lớp", "Save Class Settings")
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    @* Cột phải: Danh sách sinh viên trong lớp *@
+    <div class="col-lg-7">
+        <div class="card shadow-sm border-0">
+            <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center">
+                <span class="fw-bold">👨‍🎓 @Lang.T("Danh sách Sinh viên trong lớp", "Class Student Roster")</span>
+                <span class="badge bg-info text-dark">@Lang.T("Sĩ số:", "Total:") @Model.Students.Count</span>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>@Lang.T("Họ và tên", "Full Name")</th>
+                            <th>@Lang.T("Mã SV / TK", "Username")</th>
+                            <th>@Lang.T("Ngày sinh", "DOB")</th>
+                            <th>Email</th>
+                            <th>@Lang.T("Chức vụ", "Position")</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (!Model.Students.Any())
+                        {
+                            <tr>
+                                <td colspan="5" class="text-center text-muted py-4">
+                                    @Lang.T("Chưa có sinh viên nào đăng ký vào lớp này.", "No students registered in this class yet.")
+                                </td>
+                            </tr>
+                        }
+                        @foreach (var st in Model.Students)
+                        {
+                            <tr>
+                                <td><strong>@(st.FullName ?? st.Username)</strong></td>
+                                <td>@st.Username</td>
+                                <td>@(st.DateOfBirth?.ToString("dd/MM/yyyy") ?? "-")</td>
+                                <td class="small">@(st.SchoolEmail ?? "-")</td>
+                                <td>
+                                    @if (Model.MonitorUserId == st.Id)
+                                    {
+                                        <span class="badge bg-warning text-dark">⭐ @Lang.T("Lớp trưởng", "Monitor")</span>
+                                    }
+                                    @if (Model.SecretaryUserId == st.Id)
+                                    {
+                                        <span class="badge bg-danger">🚩 @Lang.T("Bí thư", "Secretary")</span>
+                                    }
+                                    @if (Model.MonitorUserId != st.Id && Model.SecretaryUserId != st.Id)
+                                    {
+                                        <span class="text-muted small">@Lang.T("Sinh viên", "Student")</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
