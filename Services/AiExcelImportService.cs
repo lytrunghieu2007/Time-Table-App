@@ -81,16 +81,18 @@ namespace TimetableApp.Services
     {
         private readonly IConfiguration _config;
         private readonly IHttpClientFactory _httpClientFactory;
+        private readonly AiUsageGuardService _guard;
 
         static AiExcelImportService()
         {
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         }
 
-        public AiExcelImportService(IConfiguration config, IHttpClientFactory httpClientFactory)
+        public AiExcelImportService(IConfiguration config, IHttpClientFactory httpClientFactory, AiUsageGuardService guard)
         {
             _config = config;
             _httpClientFactory = httpClientFactory;
+            _guard = guard;
         }
 
         public static Dictionary<string, string> ParseAliasRules(string? rawRules)
@@ -172,8 +174,20 @@ namespace TimetableApp.Services
             byte[] fileBytes,
             string fileName,
             ExistingCatalogContext catalog,
-            string? overrideApiKey = null)
+            string? overrideApiKey = null,
+            int userId = 0,
+            string? userRole = "Admin")
         {
+            // Kiểm tra Cache SHA-256 theo file + quy tắc quy đổi lớp (tải lại đúng file cũ -> 0 token!)
+            var aliasSig = string.Join(";", catalog.CustomAliases.OrderBy(kv => kv.Key).Select(kv => $"{kv.Key}={kv.Value}"));
+            var (cacheKey, shortHash) = _guard.ComputeSha256Key("excel_schedule", fileBytes, null, aliasSig);
+            if (_guard.TryGetCached<AiExcelImportResult>(cacheKey, out var cached) && cached != null)
+            {
+                NormalizeAllRowClasses(cached.Rows, catalog);
+                cached.ParserInfo = $"⚡ Trúng Cache SHA-256 ({shortHash}) — 0 token! Đã nạp ngay {cached.Rows.Count} buổi học từ '{fileName}'.";
+                return cached;
+            }
+
             List<List<string>> rawTable;
             try
             {
@@ -205,40 +219,58 @@ namespace TimetableApp.Services
             string? aiErrorNote = null;
             if (!string.IsNullOrWhiteSpace(apiKey))
             {
-                try
+                var (allowed, quota) = await _guard.TryReserveDailyQuotaAsync(userId, userRole);
+                if (!allowed)
                 {
-                    var (usedModel, aiRows) = await ParseWithGeminiAsync(rawTable, catalog, apiKey);
-                    if (aiRows.Any())
-                    {
-                        NormalizeAllRowClasses(aiRows, catalog);
-                        return new AiExcelImportResult
-                        {
-                            UsedAiModel = true,
-                            ParserInfo = $"✨ AI Gemini ({usedModel}) đã tự động phân tích {aiRows.Count} buổi học từ '{fileName}' và đối chiếu chuẩn hóa với danh sách lớp hiện có.",
-                            RawTable = rawTable,
-                            DetectedHeaders = headers,
-                            ColumnMap = autoMap,
-                            Rows = aiRows
-                        };
-                    }
+                    aiErrorNote = $"Đã hết hạn mức AI hôm nay ({quota.UsedToday}/{quota.DailyLimit} lượt), đã tự chuyển sang bộ đọc nội bộ (0 token).";
                 }
-                catch (Exception ex)
+                else
                 {
-                    aiErrorNote = $"Không gọi được Gemini API ({ex.Message}), đã tự động chuyển sang bộ đọc nội bộ.";
+                    bool aiOk = false;
+                    try
+                    {
+                        var (usedModel, aiRows) = await ParseWithGeminiAsync(rawTable, catalog, apiKey);
+                        if (aiRows.Any())
+                        {
+                            aiOk = true;
+                            NormalizeAllRowClasses(aiRows, catalog);
+                            var aiResult = new AiExcelImportResult
+                            {
+                                UsedAiModel = true,
+                                ParserInfo = $"✨ AI Gemini ({usedModel}) đã phân tích {aiRows.Count} buổi học từ '{fileName}' (đã lưu Cache SHA-256: {shortHash}).",
+                                RawTable = rawTable,
+                                DetectedHeaders = headers,
+                                ColumnMap = autoMap,
+                                Rows = aiRows
+                            };
+                            _guard.StoreCached(cacheKey, aiResult);
+                            return aiResult;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        aiErrorNote = $"Không gọi được Gemini API ({ex.Message}), đã tự động chuyển sang bộ đọc nội bộ.";
+                    }
+                    finally
+                    {
+                        if (!aiOk) await _guard.RefundDailyQuotaAsync(userId);
+                    }
                 }
             }
 
             var parsedRows = ApplyColumnMap(rawTable, autoMap);
             NormalizeAllRowClasses(parsedRows, catalog);
-            return new AiExcelImportResult
+            var localRes = new AiExcelImportResult
             {
                 UsedAiModel = false,
-                ParserInfo = aiErrorNote ?? $"✅ Bộ đọc thông minh nội bộ (Localhost, không cần API Key) đã nhận diện {parsedRows.Count} buổi học từ '{fileName}' và tự chuẩn hóa biến thể tên lớp.",
+                ParserInfo = aiErrorNote ?? $"✅ Bộ đọc thông minh nội bộ (0 token, Cache SHA-256: {shortHash}) đã nhận diện {parsedRows.Count} buổi học từ '{fileName}' và tự chuẩn hóa biến thể tên lớp.",
                 RawTable = rawTable,
                 DetectedHeaders = headers,
                 ColumnMap = autoMap,
                 Rows = parsedRows
             };
+            if (parsedRows.Any()) _guard.StoreCached(cacheKey, localRes);
+            return localRes;
         }
 
         public AiExcelImportResult ReparseWithCustomMap(List<List<string>> rawTable, ExcelColumnMap customMap, ExistingCatalogContext catalog)

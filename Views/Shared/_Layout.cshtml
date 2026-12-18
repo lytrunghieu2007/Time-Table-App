@@ -47,18 +47,15 @@
                     <span class="navbar-toggler-icon"></span>
                 </button>
                 <div class="navbar-collapse collapse justify-content-between">
-                    <ul class="navbar-nav flex-grow-1 gap-lg-1">
-                        <li class="nav-item">
-                            <a class="nav-link text-primary fw-bold" asp-controller="Schedules" asp-action="Index">@Lang.T("Thời khóa biểu", "Timetable")</a>
-                        </li>
-
+                    <ul class="navbar-nav flex-grow-1 align-items-lg-center gap-lg-2">
                         @if (User.IsInRole("Admin"))
                         {
                             <li class="nav-item dropdown">
-                                <a class="nav-link dropdown-toggle text-dark" href="#" role="button" data-bs-toggle="dropdown">
-                                    @Lang.T("Quản lý danh mục", "Management")
+                                <a class="nav-link dropdown-toggle text-dark fw-semibold text-nowrap" href="#" role="button" data-bs-toggle="dropdown">
+                                    📂 @Lang.T("Quản lý danh mục", "Management")
                                 </a>
                                 <ul class="dropdown-menu shadow-sm">
+                                    <li><a class="dropdown-item" asp-controller="Semesters" asp-action="Index">🗓️ @Lang.T("Học kỳ / Năm học", "Semesters & Terms")</a></li>
                                     <li><a class="dropdown-item" asp-controller="Classes" asp-action="Index">🏫 @Lang.T("Lớp học & Cán bộ lớp", "Classes & Leaders")</a></li>
                                     <li><a class="dropdown-item" asp-controller="Teachers" asp-action="Index">👨‍🏫 @Lang.T("Giảng viên & Tài khoản", "Lecturers & Accounts")</a></li>
                                     <li><a class="dropdown-item" asp-controller="Subjects" asp-action="Index">📚 @Lang.T("Môn học", "Subjects")</a></li>
@@ -66,36 +63,48 @@
                                     <li><a class="dropdown-item" asp-controller="Periods" asp-action="Index">⏰ @Lang.T("Tiết học (Sáng/Chiều/Tối)", "Periods (M/A/E)")</a></li>
                                     <li><hr class="dropdown-divider" /></li>
                                     <li><a class="dropdown-item text-primary fw-semibold" asp-controller="ExcelImport" asp-action="Index">🤖 @Lang.T("AI Import Excel Lịch học", "AI Excel Schedule Import")</a></li>
-                                    <li><a class="dropdown-item text-danger" asp-controller="Account" asp-action="ResetPasswordRequests">🔑 @Lang.T("Yêu cầu Reset mật khẩu", "Password Reset Requests")</a></li>
                                 </ul>
                             </li>
-                            <li class="nav-item">
-                                <a class="nav-link text-dark" asp-controller="MakeupRequests" asp-action="Index">📝 @Lang.T("Duyệt dạy bù", "Makeup Approvals")</a>
-                            </li>
-                            <li class="nav-item">
-                                <a class="nav-link text-dark" asp-controller="ClassActivities" asp-action="Index">🎉 @Lang.T("Hoạt động lớp", "Class Activities")</a>
+                            <li class="nav-item dropdown">
+                                <a class="nav-link dropdown-toggle text-dark fw-semibold text-nowrap" href="#" role="button" data-bs-toggle="dropdown">
+                                    📋 @Lang.T("Điều hành & Thống kê", "Operations & Analytics")
+                                </a>
+                                <ul class="dropdown-menu shadow-sm">
+                                    <li><a class="dropdown-item fw-semibold text-primary" asp-controller="Dashboard" asp-action="Index">📊 @Lang.T("Thống kê hệ thống", "System Dashboard")</a></li>
+                                    <li><a class="dropdown-item" asp-controller="MakeupRequests" asp-action="Index">📝 @Lang.T("Duyệt dạy bù / Đổi lịch", "Makeup & Reschedule Approvals")</a></li>
+                                    <li><a class="dropdown-item" asp-controller="Classes" asp-action="StudentApprovals">🎓 @Lang.T("Duyệt đăng ký & Hồ sơ SV", "Student Approvals & Profiles")</a></li>
+                                    <li><a class="dropdown-item" asp-controller="ClassActivities" asp-action="Index">🎉 @Lang.T("Hoạt động lớp", "Class Activities")</a></li>
+                                    <li><hr class="dropdown-divider" /></li>
+                                    <li><a class="dropdown-item text-danger" asp-controller="Account" asp-action="ResetPasswordRequests">🔑 @Lang.T("Yêu cầu Reset mật khẩu", "Password Reset Requests")</a></li>
+                                    <li><a class="dropdown-item" asp-controller="AuditLogs" asp-action="Index">🛡️ @Lang.T("Nhật ký hệ thống", "Audit Logs")</a></li>
+                                </ul>
                             </li>
                         }
                         else if (User.IsInRole("Teacher"))
                         {
-                            <li class="nav-item">
-                                <a class="nav-link text-dark" asp-controller="MakeupRequests" asp-action="Index">📝 @Lang.T("Lịch dạy bù", "Makeup Classes")</a>
-                            </li>
-                            <li class="nav-item">
-                                <a class="nav-link text-dark" asp-controller="ClassActivities" asp-action="Index">🎉 @Lang.T("Hoạt động lớp CN", "Homeroom Activities")</a>
+                            <li class="nav-item dropdown">
+                                <a class="nav-link dropdown-toggle text-dark fw-semibold text-nowrap" href="#" role="button" data-bs-toggle="dropdown">
+                                    📋 @Lang.T("Giảng dạy & Lớp CN", "Teaching & Homeroom")
+                                </a>
+                                <ul class="dropdown-menu shadow-sm">
+                                    <li><a class="dropdown-item fw-semibold text-primary" asp-controller="Dashboard" asp-action="Index">📊 @Lang.T("Thống kê tiến độ dạy", "Teaching Progress")</a></li>
+                                    <li><a class="dropdown-item" asp-controller="MakeupRequests" asp-action="Index">📝 @Lang.T("Đổi lịch / Dạy bù", "Reschedule / Makeup")</a></li>
+                                    <li><a class="dropdown-item" asp-controller="Classes" asp-action="StudentApprovals">🎓 @Lang.T("Duyệt & Hồ sơ SV lớp CN", "Homeroom Student Approvals")</a></li>
+                                    <li><a class="dropdown-item" asp-controller="ClassActivities" asp-action="Index">🎉 @Lang.T("Hoạt động lớp chủ nhiệm", "Homeroom Activities")</a></li>
+                                </ul>
                             </li>
                         }
                         else if (User.IsInRole("Student"))
                         {
                             <li class="nav-item">
-                                <a class="nav-link text-dark" asp-controller="ClassActivities" asp-action="Index">🎉 @Lang.T("Hoạt động ngoài giờ", "Class Activities")</a>
+                                <a class="nav-link text-dark fw-semibold text-nowrap" asp-controller="ClassActivities" asp-action="Index">🎉 @Lang.T("Hoạt động ngoài giờ", "Class Activities")</a>
                             </li>
                         }
 
                         @if (User.Identity != null && User.Identity.IsAuthenticated)
                         {
                             <li class="nav-item">
-                                <a class="nav-link text-dark" asp-controller="Account" asp-action="Profile">👤 @Lang.T("Cá nhân", "Profile")</a>
+                                <a class="nav-link text-dark text-nowrap" asp-controller="Account" asp-action="Profile">👤 @Lang.T("Cá nhân", "Profile")</a>
                             </li>
                         }
                     </ul>

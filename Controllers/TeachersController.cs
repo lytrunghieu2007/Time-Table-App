@@ -9,20 +9,21 @@ public class TeachersController : Controller
 {
     private readonly TimetableContext _context;
     private readonly LanguageService _lang;
+    private readonly AuditLogService _audit;
 
-    public TeachersController(TimetableContext context, LanguageService lang)
+    public TeachersController(TimetableContext context, LanguageService lang, AuditLogService audit)
     {
         _context = context;
         _lang = lang;
+        _audit = audit;
     }
 
-    // GET: TEACHERS (Kèm danh sách Môn giảng dạy & Lớp chủ nhiệm)
-    public async Task<IActionResult> Index()
+    // GET: TEACHERS (Tìm kiếm, lọc Khoa/Viện, Năm sinh & sắp xếp tên chuẩn A-B-C tiếng Việt)
+    public async Task<IActionResult> Index(string? search, string? department, int? birthYear, string sortOrder = "name_asc")
     {
-        var teachers = await _context.Teachers
+        var allTeachers = await _context.Teachers
             .Include(t => t.TeacherSubjects)
                 .ThenInclude(ts => ts.Subject)
-            .OrderBy(t => t.FullName)
             .ToListAsync();
 
         var teacherUsers = await _context.Users
@@ -34,9 +35,82 @@ public class TeachersController : Controller
             .GroupBy(c => c.HomeroomTeacherId!.Value)
             .ToDictionaryAsync(g => g.Key, g => string.Join(", ", g.Select(c => c.ClassCode)));
 
+        // Danh sách tùy chọn cho bộ lọc (từ toàn bộ giảng viên)
+        var departments = allTeachers
+            .Where(t => !string.IsNullOrWhiteSpace(t.Department))
+            .Select(t => t.Department.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(d => d, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var birthYears = allTeachers
+            .Where(t => t.DateOfBirth.HasValue)
+            .Select(t => t.DateOfBirth!.Value.Year)
+            .Distinct()
+            .OrderByDescending(y => y)
+            .ToList();
+
+        IEnumerable<Teacher> filtered = allTeachers;
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var q = search.Trim();
+            filtered = filtered.Where(t =>
+                t.FullName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                t.Email.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                t.Department.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                (teacherUsers.TryGetValue(t.TeacherId, out var acc) && acc.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                t.TeacherSubjects.Any(ts => ts.Subject != null &&
+                    (ts.Subject.SubjectName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                     ts.Subject.SubjectCode.Contains(q, StringComparison.OrdinalIgnoreCase))));
+        }
+
+        if (!string.IsNullOrWhiteSpace(department))
+        {
+            var dep = department.Trim();
+            filtered = filtered.Where(t => string.Equals(t.Department?.Trim(), dep, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (birthYear.HasValue)
+        {
+            if (birthYear.Value == -1)
+            {
+                filtered = filtered.Where(t => !t.DateOfBirth.HasValue);
+            }
+            else
+            {
+                filtered = filtered.Where(t => t.DateOfBirth.HasValue && t.DateOfBirth.Value.Year == birthYear.Value);
+            }
+        }
+
+        List<Teacher> result = sortOrder switch
+        {
+            "name_desc" => filtered.OrderByVietnameseName(descending: true),
+            "year_asc" => filtered
+                .OrderBy(t => t.DateOfBirth.HasValue ? 0 : 1)
+                .ThenBy(t => t.DateOfBirth)
+                .ThenBy(t => t.FullName, VietnameseNameComparer.Instance)
+                .ToList(),
+            "year_desc" => filtered
+                .OrderBy(t => t.DateOfBirth.HasValue ? 0 : 1)
+                .ThenByDescending(t => t.DateOfBirth)
+                .ThenBy(t => t.FullName, VietnameseNameComparer.Instance)
+                .ToList(),
+            _ => filtered.OrderByVietnameseName(descending: false)
+        };
+
         ViewBag.TeacherAccounts = teacherUsers;
         ViewBag.HomeroomMap = homeroomMap;
-        return View(teachers);
+        ViewBag.Departments = departments;
+        ViewBag.BirthYears = birthYears;
+        ViewBag.Search = search;
+        ViewBag.SelectedDepartment = department;
+        ViewBag.SelectedBirthYear = birthYear;
+        ViewBag.SortOrder = sortOrder;
+        ViewBag.TotalCount = allTeachers.Count;
+        ViewBag.FilteredCount = result.Count;
+
+        return View(result);
     }
 
     // GET: TEACHERS/Details/5
@@ -242,6 +316,8 @@ public class TeachersController : Controller
                 }
 
                 await _context.SaveChangesAsync();
+                await _audit.LogAsync("UpdateTeacherProfile", "Teacher", teacher.TeacherId.ToString(),
+                    $"Admin cập nhật hồ sơ Giảng viên {teacher.FullName} (Email: {teacher.Email}, Khoa/Viện: {teacher.Department}).");
             }
             catch (DbUpdateConcurrencyException)
             {

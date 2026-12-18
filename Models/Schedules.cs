@@ -43,6 +43,10 @@ namespace TimetableApp.Models
         public int RoomId { get; set; }
         public Room? Room { get; set; }
 
+        // Học kỳ áp dụng (tùy chọn để phân tách lịch học theo từng Học kỳ / Năm học)
+        public int? SemesterId { get; set; }
+        public Semester? Semester { get; set; }
+
         // Tách danh sách từng lớp riêng lẻ (dùng cho chức năng ghép lớp học chung)
         public List<string> GetClassList()
         {

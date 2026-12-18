@@ -13,13 +13,11 @@ namespace TimetableApp.Controllers
     {
         private readonly TimetableContext _context;
         private readonly LanguageService _lang;
-        private readonly AiMediaExtractService _mediaExtract;
 
-        public PersonalEventsController(TimetableContext context, LanguageService lang, AiMediaExtractService mediaExtract)
+        public PersonalEventsController(TimetableContext context, LanguageService lang)
         {
             _context = context;
             _lang = lang;
-            _mediaExtract = mediaExtract;
         }
 
         private int GetCurrentUserId()
@@ -115,32 +113,6 @@ namespace TimetableApp.Controllers
                 TempData["Success"] = _lang.T($"Đã xóa lịch cá nhân '{ev.Title}'.", $"Removed personal event '{ev.Title}'.");
             }
             return RedirectToAction("Index", "Schedules", new { weekDate = returnWeekDate });
-        }
-
-        // AI đọc ảnh chụp tin nhắn / Ctrl+V / văn bản để tự điền lịch tự do cá nhân
-        [HttpPost]
-        [ValidateAntiForgeryToken]
-        public async Task<IActionResult> ExtractFromMedia(IFormFile? mediaFile, string? messageText)
-        {
-            byte[]? bytes = null;
-            if (mediaFile != null && mediaFile.Length > 0)
-            {
-                if (mediaFile.Length > 8 * 1024 * 1024)
-                {
-                    return Json(new AiPersonalEventExtractResult { ErrorMessage = _lang.T("File quá lớn (tối đa 8MB)!", "File too large (max 8MB)!") });
-                }
-                using var ms = new MemoryStream();
-                await mediaFile.CopyToAsync(ms);
-                bytes = ms.ToArray();
-            }
-
-            var periods = (await _context.Periods.OrderBy(p => p.PeriodNumber).ToListAsync())
-                .Select(p => (p.PeriodNumber, p.PeriodName, p.TimeRange))
-                .ToList();
-
-            var result = await _mediaExtract.ExtractPersonalEventAsync(
-                bytes, mediaFile?.FileName, mediaFile?.ContentType, messageText, periods);
-            return Json(result);
         }
     }
 }

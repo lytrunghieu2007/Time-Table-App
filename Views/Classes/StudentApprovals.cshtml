@@ -1,0 +1,262 @@
+@{
+    ViewData["Title"] = Lang.T("Duyệt đăng ký & Hồ sơ Sinh viên", "Student Approvals & Profiles");
+    var allowedClasses = ViewBag.AllowedClasses as List<TimetableApp.Models.SchoolClass> ?? new List<TimetableApp.Models.SchoolClass>();
+    int selectedClassId = ViewBag.SelectedClassId is int cid ? cid : 0;
+    var pendingStudents = ViewBag.PendingStudents as List<TimetableApp.Models.User> ?? new List<TimetableApp.Models.User>();
+    var approvedStudents = ViewBag.ApprovedStudents as List<TimetableApp.Models.User> ?? new List<TimetableApp.Models.User>();
+    var rejectedStudents = ViewBag.RejectedStudents as List<TimetableApp.Models.User> ?? new List<TimetableApp.Models.User>();
+    bool isAdmin = ViewBag.IsAdmin == true;
+    var currentUrl = Context.Request.Path + Context.Request.QueryString;
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
+    <div>
+        <h2 class="text-primary fw-bold mb-0">
+            🎓 @(isAdmin
+                ? Lang.T("Duyệt đăng ký & Quản lý Hồ sơ Sinh viên", "Student Registration Approvals & Profiles")
+                : Lang.T("Duyệt đăng ký & Hồ sơ Sinh viên lớp Chủ nhiệm", "Homeroom Student Approvals & Profiles"))
+        </h2>
+        <div class="small text-muted">
+            @Lang.T(
+                "Kiểm tra đúng sinh viên của lớp trước khi duyệt tài khoản mới và chỉnh sửa hồ sơ cá nhân sinh viên (Họ tên, Ngày sinh, Email trường).",
+                "Verify student identity before approving new registrations and edit student profiles (Full Name, DOB, School Email)."
+            )
+        </div>
+    </div>
+
+    @if (allowedClasses.Count > 1 || isAdmin)
+    {
+        <form method="get" asp-action="StudentApprovals" class="d-flex align-items-center gap-2">
+            <label class="small fw-bold mb-0 text-nowrap">🏫 @Lang.T("Lọc theo lớp:", "Filter Class:")</label>
+            <select name="classId" class="form-select form-select-sm" style="min-width: 190px;" onchange="this.form.submit()">
+                <option value="0" selected="@(selectedClassId == 0)">@Lang.T("-- Tất cả lớp được quản lý --", "-- All Managed Classes --")</option>
+                @foreach (var c in allowedClasses)
+                {
+                    <option value="@c.ClassId" selected="@(selectedClassId == c.ClassId)">@c.ClassCode</option>
+                }
+            </select>
+        </form>
+    }
+</div>
+
+@if (TempData["Success"] != null)
+{
+    <div class="alert alert-success alert-dismissible fade show">
+        @TempData["Success"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+@if (TempData["Error"] != null)
+{
+    <div class="alert alert-danger alert-dismissible fade show">
+        @TempData["Error"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+
+@if (!isAdmin && !allowedClasses.Any())
+{
+    <div class="alert alert-info shadow-sm">
+        ℹ️ @Lang.T("Bạn hiện chưa được phân công làm Giảng viên chủ nhiệm lớp nào. Vui lòng liên hệ Admin nếu cần gán lớp chủ nhiệm.", "You are not currently assigned as a Homeroom Lecturer for any class.")
+    </div>
+}
+else
+{
+    @* ================= PHẦN 1: YÊU CẦU ĐĂNG KÝ CHỜ DUYỆT ================= *@
+    <div class="card border-warning shadow-sm mb-4 bg-white">
+        <div class="card-header bg-warning-subtle text-dark fw-bold d-flex justify-content-between align-items-center">
+            <span>⏳ @Lang.T("Yêu cầu đăng ký tài khoản Sinh viên chờ xác nhận", "Pending Student Registrations")</span>
+            <span class="badge bg-danger">@pendingStudents.Count @Lang.T("chờ duyệt", "pending")</span>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th>@Lang.T("Lớp đăng ký", "Class")</th>
+                        <th>@Lang.T("Họ và tên", "Full Name")</th>
+                        <th>@Lang.T("Mã SV / TK", "Username")</th>
+                        <th>@Lang.T("Ngày sinh & GT", "DOB & Gender")</th>
+                        <th>@Lang.T("Email trường", "School Email")</th>
+                        <th>@Lang.T("Thời điểm ĐK", "Registered")</th>
+                        <th class="text-center" style="width: 280px;">@Lang.T("Xác nhận lớp", "Approval")</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (!pendingStudents.Any())
+                    {
+                        <tr>
+                            <td colspan="7" class="text-center text-muted py-3">
+                                ✅ @Lang.T("Không có yêu cầu đăng ký nào đang chờ duyệt.", "No pending registration requests.")
+                            </td>
+                        </tr>
+                    }
+                    @foreach (var st in pendingStudents)
+                    {
+                        <tr>
+                            <td class="text-nowrap"><span class="badge bg-primary">@(st.SchoolClass?.ClassCode ?? st.ClassName)</span></td>
+                            <td class="fw-bold">@st.FullName</td>
+                            <td><code>@st.Username</code></td>
+                            <td class="small text-nowrap">@(st.DateOfBirth?.ToString("dd/MM/yyyy") ?? "-") • @(st.Gender ?? "-")</td>
+                            <td class="small">@(st.SchoolEmail ?? "-")</td>
+                            <td class="small text-muted text-nowrap">@(st.RegisteredAt?.ToString("dd/MM/yyyy HH:mm") ?? "-")</td>
+                            <td class="text-center">
+                                <div class="d-flex flex-wrap justify-content-center gap-1">
+                                    <form asp-action="ApproveStudent" method="post" class="d-inline">
+                                        <input type="hidden" name="userId" value="@st.Id" />
+                                        <input type="hidden" name="returnUrl" value="@currentUrl" />
+                                        <button type="submit" class="btn btn-success btn-sm fw-semibold">✅ @Lang.T("Duyệt", "Approve")</button>
+                                    </form>
+                                    <a asp-action="EditStudentProfile" asp-route-userId="@st.Id" asp-route-returnUrl="@currentUrl"
+                                       class="btn btn-outline-warning btn-sm">✏️ @Lang.T("Sửa", "Edit")</a>
+                                    <button type="button" class="btn btn-outline-danger btn-sm"
+                                            onclick="openRejectStudentModal(@st.Id, @System.Text.Json.JsonSerializer.Serialize(st.FullName ?? st.Username))">
+                                        ❌ @Lang.T("Từ chối", "Reject")
+                                    </button>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    @* ================= PHẦN 2: DANH SÁCH SINH VIÊN CHÍNH THỨC (CHỈNH SỬA HỒ SƠ) ================= *@
+    <div class="card border-0 shadow-sm mb-4 bg-white">
+        <div class="card-header bg-dark text-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <span class="fw-bold">👨‍🎓 @Lang.T("Danh sách Sinh viên chính thức (A → Z)", "Approved Class Students (A → Z)")</span>
+            <div class="d-flex align-items-center gap-2">
+                <input type="text" id="approvedSearchBox" class="form-control form-control-sm" style="max-width: 240px;"
+                       placeholder="🔍 @Lang.T("Tìm họ tên, mã SV, email...", "Search name, ID, email...")"
+                       oninput="filterApprovedStudents()" />
+                <span class="badge bg-info text-dark">@approvedStudents.Count SV</span>
+            </div>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-hover table-striped align-middle mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th style="width: 48px;">#</th>
+                        <th>@Lang.T("Lớp", "Class")</th>
+                        <th>@Lang.T("Họ và tên", "Full Name")</th>
+                        <th>@Lang.T("Mã SV / TK", "Username")</th>
+                        <th>@Lang.T("Ngày sinh", "DOB")</th>
+                        <th>@Lang.T("Giới tính", "Gender")</th>
+                        <th>@Lang.T("Email trường", "School Email")</th>
+                        <th class="text-center" style="width: 130px;">@Lang.T("Hồ sơ", "Profile")</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (!approvedStudents.Any())
+                    {
+                        <tr>
+                            <td colspan="8" class="text-center text-muted py-4">@Lang.T("Chưa có sinh viên chính thức nào.", "No approved students yet.")</td>
+                        </tr>
+                    }
+                    @{ int stt = 1; }
+                    @foreach (var st in approvedStudents)
+                    {
+                        <tr class="approved-st-row" data-search="@($"{st.FullName} {st.Username} {st.SchoolEmail} {st.ClassName}".ToLowerInvariant())">
+                            <td class="text-muted small">@(stt++)</td>
+                            <td class="text-nowrap"><span class="badge bg-primary">@(st.SchoolClass?.ClassCode ?? st.ClassName)</span></td>
+                            <td class="fw-semibold">@(st.FullName ?? st.Username)</td>
+                            <td><code>@st.Username</code></td>
+                            <td class="small text-nowrap">@(st.DateOfBirth?.ToString("dd/MM/yyyy") ?? "-")</td>
+                            <td class="small">@(st.Gender ?? "-")</td>
+                            <td class="small">@(st.SchoolEmail ?? "-")</td>
+                            <td class="text-center text-nowrap">
+                                <a asp-action="EditStudentProfile" asp-route-userId="@st.Id" asp-route-returnUrl="@currentUrl"
+                                   class="btn btn-warning btn-sm py-0 px-2 fw-semibold">
+                                    ✏️ @Lang.T("Sửa hồ sơ", "Edit")
+                                </a>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    @if (rejectedStudents.Any())
+    {
+        <div class="card border-secondary border-opacity-50 shadow-sm bg-white">
+            <div class="card-header bg-light fw-bold text-secondary">
+                🚫 @Lang.T($"Danh sách đăng ký đã từ chối ({rejectedStudents.Count})", $"Rejected Registrations ({rejectedStudents.Count})")
+            </div>
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0 small">
+                    <thead class="table-light">
+                        <tr>
+                            <th>@Lang.T("Lớp", "Class")</th>
+                            <th>@Lang.T("Họ tên", "Full Name")</th>
+                            <th>@Lang.T("Mã SV / Email", "ID / Email")</th>
+                            <th>@Lang.T("Lý do từ chối", "Reason")</th>
+                            <th class="text-center">@Lang.T("Thao tác", "Action")</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var st in rejectedStudents)
+                        {
+                            <tr>
+                                <td><span class="badge bg-secondary">@(st.SchoolClass?.ClassCode ?? st.ClassName)</span></td>
+                                <td class="fw-semibold">@st.FullName</td>
+                                <td>@st.Username • @st.SchoolEmail</td>
+                                <td class="text-danger">@(st.RejectionReason ?? "-")</td>
+                                <td class="text-center">
+                                    <form asp-action="ApproveStudent" method="post" class="d-inline">
+                                        <input type="hidden" name="userId" value="@st.Id" />
+                                        <input type="hidden" name="returnUrl" value="@currentUrl" />
+                                        <button type="submit" class="btn btn-outline-success btn-sm py-0">↩️ @Lang.T("Duyệt lại", "Re-approve")</button>
+                                    </form>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+}
+
+@* MODAL NHẬP LÝ DO TỪ CHỐI ĐĂNG KÝ SINH VIÊN *@
+<div class="modal fade" id="rejectStudentModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form asp-action="RejectStudent" method="post">
+                <div class="modal-header">
+                    <h5 class="modal-title text-danger">❌ @Lang.T("Từ chối đăng ký Sinh viên", "Reject Student Registration")</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <input type="hidden" name="userId" id="rejStudentId" />
+                    <input type="hidden" name="returnUrl" value="@currentUrl" />
+                    <p class="mb-2">@Lang.T("Sinh viên:", "Student:") <strong id="rejStudentName"></strong></p>
+                    <label class="form-label fw-bold small">@Lang.T("Lý do từ chối", "Rejection Reason")</label>
+                    <input name="reason" class="form-control"
+                           placeholder="@Lang.T("VD: Không có tên trong danh sách lớp / Sai email trường...", "e.g. Not on class roster / Wrong school email...")" />
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">@Lang.T("Hủy", "Cancel")</button>
+                    <button type="submit" class="btn btn-danger btn-sm">@Lang.T("Xác nhận từ chối", "Confirm Reject")</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+@section Scripts {
+    <script>
+        function openRejectStudentModal(id, name) {
+            document.getElementById('rejStudentId').value = id;
+            document.getElementById('rejStudentName').textContent = name;
+            new bootstrap.Modal(document.getElementById('rejectStudentModal')).show();
+        }
+        function filterApprovedStudents() {
+            const q = (document.getElementById('approvedSearchBox')?.value || '').trim().toLowerCase();
+            document.querySelectorAll('.approved-st-row').forEach(tr => {
+                const s = tr.getAttribute('data-search') || '';
+                tr.style.display = (!q || s.includes(q)) ? '' : 'none';
+            });
+        }
+    </script>
+}

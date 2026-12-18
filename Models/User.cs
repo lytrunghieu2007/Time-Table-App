@@ -37,5 +37,17 @@ namespace TimetableApp.Models
         public Teacher? Teacher { get; set; }
 
         public bool MustChangePassword { get; set; }
+
+        // Trạng thái phê duyệt tài khoản: Approved (Đã duyệt) | Pending (Chờ GVCN/Admin duyệt) | Rejected (Từ chối)
+        [Required]
+        [StringLength(20)]
+        public string ApprovalStatus { get; set; } = "Approved";
+
+        public DateTime? RegisteredAt { get; set; }
+        public DateTime? ApprovedAt { get; set; }
+        public int? ApprovedByUserId { get; set; }
+
+        [StringLength(300)]
+        public string? RejectionReason { get; set; }
     }
 }

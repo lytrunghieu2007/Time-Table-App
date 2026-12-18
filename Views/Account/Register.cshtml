@@ -13,6 +13,14 @@
                     @Lang.T("Dành cho Sinh viên — Giảng viên sẽ được Admin cấp tài khoản trực tiếp.", "For Students — Lecturers receive accounts directly from Admin.")
                 </p>
 
+                <div class="alert alert-warning py-2 small mb-3">
+                    🛡️ <strong>@Lang.T("Lưu ý quan trọng:", "Important:")</strong>
+                    @Lang.T(
+                        "Vui lòng nhập chính xác Họ tên thật, Ngày sinh và Email trường của bạn. Tài khoản đăng ký sẽ được gửi tới Giảng viên chủ nhiệm lớp xác nhận đúng sinh viên của lớp trước khi kích hoạt (và sinh viên không thể tự sửa thông tin cá nhân sau khi tạo).",
+                        "Please enter your accurate real name, date of birth, and school email. Registrations require approval from your Homeroom Lecturer before login (students cannot self-edit profile fields later)."
+                    )
+                </div>
+
                 @if (ViewBag.Error != null)
                 {
                     <div class="alert alert-danger">@ViewBag.Error</div>

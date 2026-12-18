@@ -1,0 +1,108 @@
+@model IEnumerable<TimetableApp.Models.Semester>
+
+@{
+    ViewData["Title"] = Lang.T("Quản lý Học kỳ / Năm học", "Semesters & Academic Years");
+    var counts = ViewBag.ScheduleCounts as Dictionary<int, int> ?? new Dictionary<int, int>();
+    int unassignedCount = ViewBag.UnassignedCount is int u ? u : 0;
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
+    <div>
+        <h2 class="text-primary fw-bold mb-0">🗓️ @Lang.T("Quản lý Học kỳ / Năm học", "Semesters & Academic Years")</h2>
+        <div class="small text-muted">
+            @Lang.T("Phân tách Thời khóa biểu theo từng học kỳ để dễ chuyển đổi năm học mà không phải xóa dữ liệu kỳ cũ.", "Separate timetables by semester so you can switch terms without erasing past schedules.")
+        </div>
+    </div>
+    <div class="d-flex gap-2">
+        @if (unassignedCount > 0)
+        {
+            <form asp-action="AssignUnlinkedToActive" method="post" class="d-inline">
+                <button type="submit" class="btn btn-outline-success btn-sm">
+                    🔗 @Lang.T($"Gắn {unassignedCount} lịch chưa phân kỳ vào kỳ hiện hành", $"Link {unassignedCount} unlinked schedule(s)")
+                </button>
+            </form>
+        }
+        <a asp-action="Create" class="btn btn-primary btn-sm fw-semibold">+ @Lang.T("Thêm Học kỳ mới", "Add Semester")</a>
+    </div>
+</div>
+
+@if (TempData["Success"] != null)
+{
+    <div class="alert alert-success alert-dismissible fade show">
+        @TempData["Success"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+@if (TempData["Error"] != null)
+{
+    <div class="alert alert-danger alert-dismissible fade show">
+        @TempData["Error"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+
+<div class="table-responsive shadow-sm rounded bg-white">
+    <table class="table table-bordered table-striped align-middle mb-0">
+        <thead class="table-dark">
+            <tr>
+                <th>@Lang.T("Mã kỳ", "Code")</th>
+                <th>@Lang.T("Tên Học kỳ", "Semester Name")</th>
+                <th>@Lang.T("Năm học", "Academic Year")</th>
+                <th>@Lang.T("Thời gian", "Date Range")</th>
+                <th class="text-center">@Lang.T("Số lịch học", "Schedules")</th>
+                <th class="text-center">@Lang.T("Trạng thái", "Status")</th>
+                <th class="text-center" style="width: 220px;">@Lang.T("Thao tác", "Actions")</th>
+            </tr>
+        </thead>
+        <tbody>
+            @if (!Model.Any())
+            {
+                <tr>
+                    <td colspan="7" class="text-center text-muted py-4">@Lang.T("Chưa có học kỳ nào.", "No semesters configured yet.")</td>
+                </tr>
+            }
+            @foreach (var s in Model)
+            {
+                var scCount = counts.TryGetValue(s.SemesterId, out var c) ? c : 0;
+                <tr>
+                    <td class="fw-bold text-primary text-nowrap">@s.Code</td>
+                    <td class="fw-semibold">@s.Name</td>
+                    <td class="text-nowrap">@(string.IsNullOrWhiteSpace(s.AcademicYear) ? "-" : s.AcademicYear)</td>
+                    <td class="text-nowrap small">@s.StartDate.ToString("dd/MM/yyyy") → @s.EndDate.ToString("dd/MM/yyyy")</td>
+                    <td class="text-center">
+                        <a asp-controller="Schedules" asp-action="Index" asp-route-semesterId="@s.SemesterId" asp-route-viewAll="true"
+                           class="badge bg-info text-dark text-decoration-none">
+                            @scCount @Lang.T("buổi", "items")
+                        </a>
+                    </td>
+                    <td class="text-center text-nowrap">
+                        @if (s.IsActive)
+                        {
+                            <span class="badge bg-success">✅ @Lang.T("Đang hoạt động", "Active")</span>
+                        }
+                        else
+                        {
+                            <span class="badge bg-secondary">@Lang.T("Lưu trữ", "Archived")</span>
+                        }
+                    </td>
+                    <td class="text-center text-nowrap">
+                        <div class="d-flex justify-content-center gap-1">
+                            @if (!s.IsActive)
+                            {
+                                <form asp-action="SetActive" method="post" class="d-inline">
+                                    <input type="hidden" name="id" value="@s.SemesterId" />
+                                    <button type="submit" class="btn btn-outline-success btn-sm">@Lang.T("Kích hoạt", "Activate")</button>
+                                </form>
+                            }
+                            <a asp-action="Edit" asp-route-id="@s.SemesterId" class="btn btn-warning btn-sm">@Lang.T("Sửa", "Edit")</a>
+                            <form asp-action="Delete" method="post" class="d-inline" onsubmit="return confirm('@Lang.T("Xóa học kỳ này? (Các lịch học vẫn được giữ lại)", "Delete this semester? (Existing schedules remain safe)")');">
+                                <input type="hidden" name="id" value="@s.SemesterId" />
+                                <button type="submit" class="btn btn-danger btn-sm">@Lang.T("Xóa", "Del")</button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>

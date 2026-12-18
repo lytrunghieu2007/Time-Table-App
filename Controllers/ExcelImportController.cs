@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using System.Text.Json;
 using TimetableApp.Data;
 using TimetableApp.Models;
@@ -16,19 +17,22 @@ namespace TimetableApp.Controllers
         private readonly LanguageService _lang;
         private readonly IConfiguration _config;
         private readonly IWebHostEnvironment _env;
+        private readonly AuditLogService _audit;
 
         public ExcelImportController(
             TimetableContext context,
             AiExcelImportService importService,
             LanguageService lang,
             IConfiguration config,
-            IWebHostEnvironment env)
+            IWebHostEnvironment env,
+            AuditLogService audit)
         {
             _context = context;
             _importService = importService;
             _lang = lang;
             _config = config;
             _env = env;
+            _audit = audit;
         }
 
         private static bool DatesOverlap(DateTime? startA, DateTime? endA, DateTime? startB, DateTime? endB)
@@ -316,7 +320,8 @@ namespace TimetableApp.Controllers
                 using var ms = new MemoryStream();
                 await excelFile.CopyToAsync(ms);
                 var catalog = await BuildCatalogContextAsync(aliasRules);
-                var result = await _importService.ParseExcelAsync(ms.ToArray(), excelFile.FileName, catalog, apiKey);
+                int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var uid);
+                var result = await _importService.ParseExcelAsync(ms.ToArray(), excelFile.FileName, catalog, apiKey, uid, User.FindFirstValue(ClaimTypes.Role));
 
                 if (!string.IsNullOrEmpty(result.ErrorMessage))
                 {
@@ -427,6 +432,8 @@ namespace TimetableApp.Controllers
                 var activeSchedules = await _context.Schedules.ToListAsync();
                 var teacherSubjectCache = (await _context.TeacherSubjects.Select(ts => $"{ts.TeacherId}|{ts.SubjectId}").ToListAsync())
                     .ToHashSet();
+
+                var activeSemId = (await _context.Semesters.FirstOrDefaultAsync(s => s.IsActive))?.SemesterId;
 
                 foreach (var r in rows)
                 {
@@ -543,6 +550,7 @@ namespace TimetableApp.Controllers
                         SubjectId = subject.SubjectId,
                         TeacherId = teacher.TeacherId,
                         RoomId = room.RoomId,
+                        SemesterId = activeSemId,
                         ScheduleType = "Regular",
                         Note = r.Note
                     };
@@ -568,6 +576,9 @@ namespace TimetableApp.Controllers
                 }
 
                 await _context.SaveChangesAsync();
+
+                await _audit.LogAsync("ImportExcel", "Schedule", null,
+                    $"Import Excel TKB: +{addedSchedules} lịch, +{addedClasses} lớp, +{addedSubjects} môn, +{addedTeachers} GV, +{addedRooms} phòng (ghi đè {replacedSchedules}, bỏ qua trùng {skippedConflicts}).");
 
                 var notes = new List<string>();
                 if (replacedSchedules > 0) notes.Add(_lang.T($"đã ghi đè {replacedSchedules} lịch cũ", $"replaced {replacedSchedules} old"));

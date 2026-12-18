@@ -24,7 +24,7 @@
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3 mb-3">
     <div>
         <h2 class="text-primary fw-bold mb-0">👤 @Lang.T("Hồ sơ cá nhân & Thông tin lớp học", "Personal Profile & Class Information")</h2>
-        <div class="small text-muted">@Lang.T("Xem thông tin tài khoản, lớp học, môn học và cập nhật hồ sơ của bạn.", "View your account, class, subjects and update your profile.")</div>
+        <div class="small text-muted">@Lang.T("Xem thông tin tài khoản, lớp học và môn học của bạn.", "View your account, class, and subject information.")</div>
     </div>
     <div class="d-flex gap-2">
         <a asp-controller="Schedules" asp-action="Index" class="btn btn-outline-primary btn-sm">📅 @Lang.T("Xem Thời khóa biểu", "View Timetable")</a>
@@ -76,40 +76,68 @@
             </div>
 
             <div class="card-body">
-                <h6 class="fw-bold text-secondary mb-3">✏️ @Lang.T("Cập nhật thông tin cá nhân", "Update Personal Info")</h6>
-                <form asp-action="UpdateProfile" method="post">
-                    <div class="mb-2">
-                        <label class="form-label small fw-bold mb-1">@Lang.T("Họ và tên", "Full Name") <span class="text-danger">*</span></label>
-                        <input name="fullName" value="@user.FullName" class="form-control form-control-sm" required />
-                    </div>
-                    <div class="row g-2 mb-2">
-                        <div class="col-6">
-                            <label class="form-label small fw-bold mb-1">@Lang.T("Ngày sinh", "Date of Birth")</label>
-                            <input name="dateOfBirth" type="date" value="@(user.DateOfBirth?.ToString("yyyy-MM-dd"))" class="form-control form-control-sm" />
+                @if (user.Role == "Admin")
+                {
+                    <h6 class="fw-bold text-secondary mb-3">✏️ @Lang.T("Cập nhật thông tin cá nhân (Admin)", "Update Personal Info (Admin)")</h6>
+                    <form asp-action="UpdateProfile" method="post">
+                        <div class="mb-2">
+                            <label class="form-label small fw-bold mb-1">@Lang.T("Họ và tên", "Full Name") <span class="text-danger">*</span></label>
+                            <input name="fullName" value="@user.FullName" class="form-control form-control-sm" required />
                         </div>
-                        <div class="col-6">
-                            <label class="form-label small fw-bold mb-1">@Lang.T("Giới tính", "Gender")</label>
-                            <select name="gender" class="form-select form-select-sm">
-                                <option value="Nam" selected="@(user.Gender == "Nam")">@Lang.T("Nam", "Male")</option>
-                                <option value="Nữ" selected="@(user.Gender == "Nữ")">@Lang.T("Nữ", "Female")</option>
-                                <option value="Khác" selected="@(user.Gender == "Khác")">@Lang.T("Khác", "Other")</option>
-                            </select>
+                        <div class="row g-2 mb-2">
+                            <div class="col-6">
+                                <label class="form-label small fw-bold mb-1">@Lang.T("Ngày sinh", "Date of Birth")</label>
+                                <input name="dateOfBirth" type="date" value="@(user.DateOfBirth?.ToString("yyyy-MM-dd"))" class="form-control form-control-sm" />
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small fw-bold mb-1">@Lang.T("Giới tính", "Gender")</label>
+                                <select name="gender" class="form-select form-select-sm">
+                                    <option value="Nam" selected="@(user.Gender == "Nam")">@Lang.T("Nam", "Male")</option>
+                                    <option value="Nữ" selected="@(user.Gender == "Nữ")">@Lang.T("Nữ", "Female")</option>
+                                    <option value="Khác" selected="@(user.Gender == "Khác")">@Lang.T("Khác", "Other")</option>
+                                </select>
+                            </div>
                         </div>
+                        <div class="mb-3">
+                            <label class="form-label small fw-bold mb-1">@Lang.T("Email trường", "School Email")</label>
+                            <input name="schoolEmail" type="email" value="@user.SchoolEmail" class="form-control form-control-sm" placeholder="name@school.edu.vn" />
+                        </div>
+                        <button type="submit" class="btn btn-primary btn-sm w-100 fw-semibold">
+                            💾 @Lang.T("Lưu thay đổi", "Save Changes")
+                        </button>
+                    </form>
+                }
+                else
+                {
+                    <h6 class="fw-bold text-secondary mb-3">🪪 @Lang.T("Thông tin cá nhân (Chỉ đọc)", "Personal Details (Read-Only)")</h6>
+                    <dl class="row small mb-2">
+                        <dt class="col-5 text-muted">@Lang.T("Họ và tên:", "Full Name:")</dt>
+                        <dd class="col-7 fw-semibold">@displayName</dd>
+
+                        <dt class="col-5 text-muted">@Lang.T("Ngày sinh:", "Date of Birth:")</dt>
+                        <dd class="col-7">@(user.DateOfBirth?.ToString("dd/MM/yyyy") ?? "-")</dd>
+
+                        <dt class="col-5 text-muted">@Lang.T("Giới tính:", "Gender:")</dt>
+                        <dd class="col-7">@(string.IsNullOrWhiteSpace(user.Gender) ? "-" : user.Gender)</dd>
+
+                        <dt class="col-5 text-muted">@Lang.T("Email trường:", "School Email:")</dt>
+                        <dd class="col-7 text-break">@(string.IsNullOrWhiteSpace(user.SchoolEmail) ? "-" : user.SchoolEmail)</dd>
+
+                        <dt class="col-5 text-muted">@Lang.T("Tài khoản:", "Username:")</dt>
+                        <dd class="col-7"><code>@user.Username</code></dd>
+                    </dl>
+                    <div class="alert alert-light border small mb-0 py-2">
+                        🔒 @(user.Role == "Student"
+                            ? Lang.T("Hồ sơ cá nhân được bảo vệ. Nếu sai họ tên, ngày sinh hoặc email trường, vui lòng liên hệ Giảng viên chủ nhiệm lớp hoặc Admin để chỉnh sửa.", "Your profile is protected. Please contact your Homeroom Lecturer or Admin if any information needs correction.")
+                            : Lang.T("Hồ sơ Giảng viên do Admin nhà trường quản lý. Vui lòng liên hệ Admin nếu cần cập nhật thông tin cá nhân.", "Lecturer profiles are managed by Admin. Please contact Admin to update your personal details."))
                     </div>
-                    <div class="mb-3">
-                        <label class="form-label small fw-bold mb-1">@Lang.T("Email trường", "School Email")</label>
-                        <input name="schoolEmail" type="email" value="@user.SchoolEmail" class="form-control form-control-sm" placeholder="name@school.edu.vn" />
-                    </div>
-                    <button type="submit" class="btn btn-primary btn-sm w-100 fw-semibold">
-                        💾 @Lang.T("Lưu thay đổi", "Save Changes")
-                    </button>
-                </form>
+                }
             </div>
         </div>
 
         @if (user.Role == "Student" || user.Role == "Teacher")
         {
-            <div class="card shadow-sm border-0 bg-white">
+            <div class="card shadow-sm border-0 bg-white mb-3">
                 <div class="card-body d-flex justify-content-between align-items-center">
                     <div>
                         <div class="small text-muted">@Lang.T("Lịch tự do sắp tới", "Upcoming Personal Events")</div>
@@ -118,6 +146,21 @@
                     <a asp-controller="Schedules" asp-action="Index" asp-route-openPersonalEvent="1" class="btn btn-outline-primary btn-sm">
                         + @Lang.T("Thêm lịch tự do", "Add Event")
                     </a>
+                </div>
+            </div>
+
+            <div class="card shadow-sm border-0 bg-white">
+                <div class="card-body py-2 px-3">
+                    <div class="small fw-bold text-primary mb-1">🤖 @Lang.T("Hạn mức AI hôm nay", "Daily AI Quota")</div>
+                    <div class="d-flex justify-content-between align-items-center small">
+                        <span class="text-muted">@Lang.T("Đã dùng / Giới hạn:", "Used / Limit:")</span>
+                        <span class="badge bg-info text-dark">
+                            @(Model.AiDailyLimit <= 0 ? Lang.T("Không giới hạn", "Unlimited") : $"{Model.AiUsedToday} / {Model.AiDailyLimit}")
+                        </span>
+                    </div>
+                    <div class="form-text mt-1" style="font-size: 0.74rem;">
+                        ⚡ @Lang.T("Các ảnh/file trùng lặp trúng Cache SHA-256 hoặc dán chữ đọc nội bộ tốn 0 lượt.", "SHA-256 cache hits and local text parsing consume 0 quota.")
+                    </div>
                 </div>
             </div>
         }
@@ -388,9 +431,15 @@
 
             @* 2. CÁC LỚP CHỦ NHIỆM *@
             <div class="card shadow-sm border-0 bg-white">
-                <div class="card-header bg-white fw-bold d-flex justify-content-between align-items-center">
+                <div class="card-header bg-white fw-bold d-flex flex-wrap justify-content-between align-items-center gap-2">
                     <span>🎓 @Lang.T($"Lớp bạn đang làm Chủ nhiệm ({Model.HomeroomClasses.Count})", $"Your Homeroom Classes ({Model.HomeroomClasses.Count})")</span>
-                    <a asp-controller="ClassActivities" asp-action="Create" class="btn btn-outline-success btn-sm">🎉 @Lang.T("+ Đăng hoạt động lớp", "+ Register Activity")</a>
+                    <div class="d-flex gap-1">
+                        @if (Model.HomeroomClasses.Any())
+                        {
+                            <a asp-controller="Classes" asp-action="StudentApprovals" class="btn btn-outline-primary btn-sm">🎓 @Lang.T("Duyệt & Sửa hồ sơ SV", "Approve / Edit Students")</a>
+                        }
+                        <a asp-controller="ClassActivities" asp-action="Create" class="btn btn-outline-success btn-sm">🎉 @Lang.T("+ Đăng hoạt động lớp", "+ Register Activity")</a>
+                    </div>
                 </div>
                 <div class="card-body">
                     @if (!Model.HomeroomClasses.Any())
@@ -498,6 +547,21 @@
                             <span>🔑 @Lang.T("Yêu cầu Reset mật khẩu chờ xử lý", "Pending Password Resets")</span>
                             <span class="badge @(Model.TotalPendingPasswordResets > 0 ? "bg-danger" : "bg-secondary") rounded-pill">@Model.TotalPendingPasswordResets</span>
                         </a>
+                    </div>
+
+                    <div class="mt-3 p-3 bg-light rounded-3 border">
+                        <div class="fw-bold small text-primary mb-2">⚡ @Lang.T("Giám sát AI: Cache SHA-256 & Hạn mức ngày (500+ user)", "AI Guard: SHA-256 Cache & Daily Quotas")</div>
+                        <div class="row g-2 small">
+                            <div class="col-sm-6">
+                                <span class="text-muted">@Lang.T("Lượt gọi Gemini Cloud hôm nay:", "Gemini Cloud calls today:")</span>
+                                <strong class="ms-1">@Model.AiTodayGlobalCalls</strong>
+                            </div>
+                            <div class="col-sm-6">
+                                <span class="text-muted">@Lang.T("Số lượt tiết kiệm nhờ Cache SHA-256:", "Saved via SHA-256 Cache hits:")</span>
+                                <strong class="ms-1 text-success">@Model.AiTotalCacheHits</strong>
+                            </div>
+                        </div>
+                        <div class="form-text mt-1">@Lang.T("Hạn mức mặc định: Sinh viên 5 lượt/ngày • Giảng viên 20 lượt/ngày • Admin không giới hạn (trúng Cache = 0 lượt).", "Default limits: Student 5/day • Lecturer 20/day • Admin unlimited (Cache hits = 0 quota).")</div>
                     </div>
                 </div>
             </div>

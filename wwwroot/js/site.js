@@ -182,4 +182,36 @@
         updateControlStates(theme, snowOn);
         if (snowOn) startSnowfall();
     });
+
+    // Hỗ trợ Blazor FreeRoomFinder điền trực tiếp phòng trống + ngày + tiết vào form Đổi lịch dạy bù / Hoạt động lớp
+    window.ttSelectFreeRoom = function (roomId, dateStr, startP, endP, roomSelectId, dateInputId, startSelectId, endSelectId, customLocId) {
+        if (roomSelectId) {
+            const roomEl = document.getElementById(roomSelectId);
+            if (roomEl) {
+                roomEl.value = String(roomId);
+                roomEl.dispatchEvent(new Event('change', { bubbles: true }));
+                roomEl.classList.add('is-valid');
+                setTimeout(() => roomEl.classList.remove('is-valid'), 1800);
+            }
+        }
+        if (dateInputId && dateStr) {
+            const dEl = document.getElementById(dateInputId);
+            if (dEl) {
+                dEl.value = dateStr;
+                dEl.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+        }
+        if (startSelectId && startP) {
+            const sEl = document.getElementById(startSelectId);
+            if (sEl) sEl.value = String(startP);
+        }
+        if (endSelectId && endP) {
+            const eEl = document.getElementById(endSelectId);
+            if (eEl) eEl.value = String(endP);
+        }
+        if (customLocId) {
+            const cEl = document.getElementById(customLocId);
+            if (cEl) cEl.value = '';
+        }
+    };
 })();

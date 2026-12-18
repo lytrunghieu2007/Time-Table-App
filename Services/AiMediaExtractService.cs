@@ -9,10 +9,20 @@ namespace TimetableApp.Services
 {
     public class ExtractedMakeupSession
     {
+        // "Reschedule" (Xóa cũ + Thêm mới) | "CancelSession" (Chỉ xóa buổi cũ) | "MakeupOnly" (Chỉ thêm mới)
+        public string RequestType { get; set; } = "MakeupOnly";
         public List<string> Classes { get; set; } = new();
         public int? SubjectId { get; set; }
         public string SubjectName { get; set; } = string.Empty;
         public bool SubjectNotAssignedWarning { get; set; }
+
+        // Buổi học CŨ cần xóa / di chuyển
+        public string? OriginalDate { get; set; } // yyyy-MM-dd
+        public int? OriginalStartPeriod { get; set; }
+        public int? OriginalEndPeriod { get; set; }
+        public string? OriginalRoomName { get; set; }
+
+        // Buổi dạy bù MỚI
         public string TargetDate { get; set; } = string.Empty; // yyyy-MM-dd
         public int StartPeriod { get; set; } = 1;
         public int EndPeriod { get; set; } = 4;
@@ -25,6 +35,11 @@ namespace TimetableApp.Services
     {
         public bool Success { get; set; }
         public bool UsedAi { get; set; }
+        public bool FromCache { get; set; }
+        public string? CacheHash { get; set; }
+        public int DailyLimit { get; set; }
+        public int UsedToday { get; set; }
+        public int RemainingQuota => DailyLimit <= 0 ? -1 : Math.Max(0, DailyLimit - UsedToday);
         public string Message { get; set; } = string.Empty;
         public string? ErrorMessage { get; set; }
         public List<ExtractedMakeupSession> Sessions { get; set; } = new();
@@ -34,6 +49,11 @@ namespace TimetableApp.Services
     {
         public bool Success { get; set; }
         public bool UsedAi { get; set; }
+        public bool FromCache { get; set; }
+        public string? CacheHash { get; set; }
+        public int DailyLimit { get; set; }
+        public int UsedToday { get; set; }
+        public int RemainingQuota => DailyLimit <= 0 ? -1 : Math.Max(0, DailyLimit - UsedToday);
         public string Message { get; set; } = string.Empty;
         public string? ErrorMessage { get; set; }
         public string ActivityType { get; set; } = "Sinh hoạt lớp";
@@ -52,6 +72,11 @@ namespace TimetableApp.Services
     {
         public bool Success { get; set; }
         public bool UsedAi { get; set; }
+        public bool FromCache { get; set; }
+        public string? CacheHash { get; set; }
+        public int DailyLimit { get; set; }
+        public int UsedToday { get; set; }
+        public int RemainingQuota => DailyLimit <= 0 ? -1 : Math.Max(0, DailyLimit - UsedToday);
         public string Message { get; set; } = string.Empty;
         public string? ErrorMessage { get; set; }
         public string Title { get; set; } = string.Empty;
@@ -66,11 +91,13 @@ namespace TimetableApp.Services
     {
         private readonly IConfiguration _config;
         private readonly IHttpClientFactory _httpClientFactory;
+        private readonly AiUsageGuardService _guard;
 
-        public AiMediaExtractService(IConfiguration config, IHttpClientFactory httpClientFactory)
+        public AiMediaExtractService(IConfiguration config, IHttpClientFactory httpClientFactory, AiUsageGuardService guard)
         {
             _config = config;
             _httpClientFactory = httpClientFactory;
+            _guard = guard;
         }
 
         public bool HasConfiguredApiKey => !string.IsNullOrWhiteSpace(_config["AiSettings:GeminiApiKey"]);
@@ -84,7 +111,9 @@ namespace TimetableApp.Services
             List<string> knownClasses,
             List<(int Id, string Code, string Name)> teacherSubjects,
             List<(int Id, string Name)> knownRooms,
-            List<(int Num, string Name, string? TimeRange)> periods)
+            List<(int Num, string Name, string? TimeRange)> periods,
+            int userId = 0,
+            string? userRole = null)
         {
             var (binaryBytes, binaryMime, extractedText) = PrepareInput(fileBytes, fileName, mimeType, rawText);
             if (binaryBytes == null && string.IsNullOrWhiteSpace(extractedText))
@@ -92,21 +121,47 @@ namespace TimetableApp.Services
                 return new AiMakeupExtractResult { ErrorMessage = "Vui lòng chọn ảnh / file PDF / Word hoặc dán nội dung tin nhắn!" };
             }
 
+            // 1. KIỂM TRA CACHE SHA-256 TRƯỚC (TRÚNG CACHE = 0 TOKEN, KHÔNG TRỪ LƯỢT AI/NGÀY!)
+            var subjSig = string.Join(",", teacherSubjects.Select(s => s.Id).OrderBy(id => id));
+            var (cacheKey, shortHash) = _guard.ComputeSha256Key("makeup_v2", fileBytes, rawText, subjSig);
+            if (_guard.TryGetCached<AiMakeupExtractResult>(cacheKey, out var cached) && cached != null)
+            {
+                var qStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
+                cached.FromCache = true;
+                cached.CacheHash = shortHash;
+                cached.DailyLimit = qStatus.DailyLimit;
+                cached.UsedToday = qStatus.UsedToday;
+                cached.Message = $"⚡ Trúng Cache SHA-256 ({shortHash}) — 0 token, không trừ lượt AI hôm nay! Đã tải {cached.Sessions.Count} mục đổi/dạy bù.";
+                return cached;
+            }
+
             var apiKey = _config["AiSettings:GeminiApiKey"]?.Trim();
             string? aiError = null;
+            AiQuotaStatus quotaStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
+            bool quotaBlocked = false;
 
             if (!string.IsNullOrWhiteSpace(apiKey))
             {
-                try
+                var (allowed, reservedStatus) = await _guard.TryReserveDailyQuotaAsync(userId, userRole);
+                quotaStatus = reservedStatus;
+                if (!allowed)
                 {
-                    var periodDesc = string.Join(", ", periods.Select(p => $"Tiết {p.Num} ({p.TimeRange})"));
-                    var classDesc = knownClasses.Any() ? string.Join(", ", knownClasses) : "(chưa có)";
-                    var subjDesc = teacherSubjects.Any()
-                        ? string.Join(", ", teacherSubjects.Select(s => $"{s.Name} ({s.Code})"))
-                        : "(chưa phân công)";
-                    var roomDesc = knownRooms.Any() ? string.Join(", ", knownRooms.Select(r => r.Name)) : "(chưa có)";
+                    quotaBlocked = true;
+                    aiError = $"Bạn đã dùng hết hạn mức AI Gemini hôm nay ({quotaStatus.UsedToday}/{quotaStatus.DailyLimit} lượt). Hạn mức tự làm mới vào 00:00 ngày mai.";
+                }
+                else
+                {
+                    bool geminiSucceeded = false;
+                    try
+                    {
+                        var periodDesc = string.Join(", ", periods.Select(p => $"Tiết {p.Num} ({p.TimeRange})"));
+                        var classDesc = knownClasses.Any() ? string.Join(", ", knownClasses) : "(chưa có)";
+                        var subjDesc = teacherSubjects.Any()
+                            ? string.Join(", ", teacherSubjects.Select(s => $"{s.Name} ({s.Code})"))
+                            : "(chưa phân công)";
+                        var roomDesc = knownRooms.Any() ? string.Join(", ", knownRooms.Select(r => r.Name)) : "(chưa có)";
 
-                    var prompt = $@"Bạn là trợ lý AI trích xuất lịch ĐĂNG KÝ DẠY BÙ từ ảnh chụp tin nhắn, file PDF hoặc văn bản 'Đơn xin đổi lịch dạy' của giảng viên đại học.
+                        var prompt = $@"Bạn là trợ lý AI trích xuất ĐƠN XIN ĐỔI LỊCH DẠY / XIN NGHỈ / DẠY BÙ từ ảnh chụp tin nhắn, file PDF hoặc Word của giảng viên đại học.
 Ngày hiện tại của hệ thống: {DateTime.Today:yyyy-MM-dd} ({DateTime.Today.DayOfWeek}).
 DANH MỤC CỦA TRƯỜNG:
 - Danh sách Lớp chuẩn: {classDesc}
@@ -115,60 +170,104 @@ DANH MỤC CỦA TRƯỜNG:
 - Khung tiết học: {periodDesc}
 
 QUY TẮC BẮT BUỘC:
-1. Nếu tài liệu là 'Đơn xin đổi lịch dạy' có 2 phần ('Lịch xin nghỉ' và 'Lịch đăng ký dạy bù'), CHỈ trích xuất các buổi trong phần 'Lịch đăng ký dạy bù' (KHÔNG lấy các buổi xin nghỉ), và lấy phần 'Lý do xin nghỉ' đưa vào trường Reason.
-2. Nếu 1 buổi dạy bù cho nhiều lớp ghép (VD: 'CNTTQT K24B and KNU', 'KTPM K24A + CNTT K24B'), hãy tách thành mảng Classes khớp đúng tên Lớp chuẩn của trường (VD: [""CNTT.QT K24B"", ""KTPM.KNU K24A""]).
-3. Tự động sửa lỗi gõ ngày tháng (VD: '01/12/026' -> '2026-12-01'; 'thứ 5 tuần này' / 'ngày mai' -> tính chính xác yyyy-MM-dd dựa trên ngày hiện tại).
-4. StartPeriod và EndPeriod là số nguyên 1..15 (VD: '2-5' -> StartPeriod=2, EndPeriod=5; nếu chỉ có giờ như '13h00-16h40' hãy ánh xạ theo Khung tiết học ở trên).
-5. Trả về DUY NHẤT mảng JSON hợp lệ gồm các object với trường: Classes (mảng string), SubjectName (string), TargetDate (yyyy-MM-dd), StartPeriod (int), EndPeriod (int), RoomName (string), Reason (string).";
+1. Nếu tài liệu là 'Đơn xin đổi lịch dạy' có CẢ 2 bảng ('Lịch xin nghỉ' và 'Lịch đăng ký dạy bù'), HÃY ĐỌC CẢ 2 BẢNG VÀ GHÉP TỪNG BUỔI XIN NGHỈ (lịch cũ cần xóa) VỚI BUỔI DẠY BÙ (lịch mới) CÙNG LỚP THÀNH CÁC MỤC RequestType = 'Reschedule'!
+   - Nếu chỉ có lịch xin nghỉ/hủy (không có lịch bù thay thế): RequestType = 'CancelSession' (điền OriginalDate, OriginalStartPeriod, OriginalEndPeriod, OriginalRoomName; TargetDate để giống OriginalDate).
+   - Nếu chỉ có lịch dạy bù bổ sung (không có lịch cũ cần xóa): RequestType = 'MakeupOnly' (OriginalDate để null).
+2. Nếu 1 buổi gồm nhiều lớp ghép (VD: 'CNTTQT K24B and KNU', 'KTPM K24A + CNTT K24B'), tách thành mảng Classes khớp đúng tên Lớp chuẩn của trường (VD: [""CNTT.QT K24B"", ""KTPM.KNU K24A""]).
+3. Tự động sửa lỗi gõ ngày tháng (VD: '01/12/026' -> '2026-12-01', '26/11/026' -> '2026-11-26').
+4. Lấy 'Lý do xin nghỉ' điền vào trường Reason.
+5. Trả về DUY NHẤT mảng JSON hợp lệ gồm các object với trường:
+   RequestType ('Reschedule' | 'CancelSession' | 'MakeupOnly'),
+   Classes (mảng string), SubjectName (string),
+   OriginalDate (yyyy-MM-dd hoặc null), OriginalStartPeriod (int hoặc null), OriginalEndPeriod (int hoặc null), OriginalRoomName (string hoặc null),
+   TargetDate (yyyy-MM-dd), StartPeriod (int), EndPeriod (int), RoomName (string hoặc null), Reason (string).";
 
-                    var (usedModel, jsonText) = await CallGeminiMultimodalAsync(apiKey, prompt, extractedText, binaryBytes, binaryMime);
-                    var rawItems = DeserializeList<AiRawMakeupDto>(jsonText);
-                    if (rawItems.Any())
-                    {
-                        var mapped = rawItems.Select(x => MapMakeupSession(x, knownClasses, teacherSubjects, knownRooms)).ToList();
-                        return new AiMakeupExtractResult
+                        var (usedModel, jsonText) = await CallGeminiMultimodalAsync(apiKey, prompt, extractedText, binaryBytes, binaryMime);
+                        var rawItems = DeserializeList<AiRawMakeupDto>(jsonText);
+                        if (rawItems.Any())
                         {
-                            Success = true,
-                            UsedAi = true,
-                            Message = $"✨ AI Gemini ({usedModel}) đã đọc và nhận diện {mapped.Count} buổi dạy bù.",
-                            Sessions = mapped
-                        };
+                            geminiSucceeded = true;
+                            var mapped = rawItems.Select(x => MapMakeupSession(x, knownClasses, teacherSubjects, knownRooms)).ToList();
+                            int reschedCnt = mapped.Count(x => x.RequestType == "Reschedule");
+                            int cancelCnt = mapped.Count(x => x.RequestType == "CancelSession");
+                            var res = new AiMakeupExtractResult
+                            {
+                                Success = true,
+                                UsedAi = true,
+                                FromCache = false,
+                                CacheHash = shortHash,
+                                DailyLimit = quotaStatus.DailyLimit,
+                                UsedToday = quotaStatus.UsedToday,
+                                Message = $"✨ AI Gemini ({usedModel}) đã đọc {mapped.Count} mục ({reschedCnt} đổi lịch cũ→mới, {cancelCnt} xin nghỉ, {mapped.Count - reschedCnt - cancelCnt} dạy bù mới) — Cache SHA-256: {shortHash}.",
+                                Sessions = mapped
+                            };
+                            _guard.StoreCached(cacheKey, res);
+                            return res;
+                        }
                     }
-                }
-                catch (Exception ex)
-                {
-                    aiError = ex.Message;
+                    catch (Exception ex)
+                    {
+                        aiError = ex.Message;
+                    }
+                    finally
+                    {
+                        if (!geminiSucceeded)
+                        {
+                            await _guard.RefundDailyQuotaAsync(userId);
+                            quotaStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
+                        }
+                    }
                 }
             }
 
-            // Dự phòng đọc nội bộ nếu có văn bản (dán text hoặc file .docx)
+            // Dự phòng đọc nội bộ (0 token — không tốn lượt AI) nếu có văn bản (dán text hoặc file .docx)
             if (!string.IsNullOrWhiteSpace(extractedText))
             {
                 var localSessions = ExtractMakeupLocally(extractedText, knownClasses, teacherSubjects, knownRooms, periods);
                 if (localSessions.Any())
                 {
-                    return new AiMakeupExtractResult
+                    var localRes = new AiMakeupExtractResult
                     {
                         Success = true,
                         UsedAi = false,
+                        FromCache = false,
+                        CacheHash = shortHash,
+                        DailyLimit = quotaStatus.DailyLimit,
+                        UsedToday = quotaStatus.UsedToday,
                         Message = aiError != null
-                            ? $"⚠️ Gemini tạm bận ({aiError}), bộ đọc nội bộ đã nhận diện {localSessions.Count} buổi dạy bù từ văn bản/Word."
-                            : $"✅ Bộ đọc nội bộ đã nhận diện {localSessions.Count} buổi dạy bù từ nội dung văn bản/Word.",
+                            ? $"⚠️ {aiError} — Đã tự động dùng bộ đọc nội bộ (0 token), nhận diện {localSessions.Count} buổi dạy bù."
+                            : $"✅ Bộ đọc nội bộ (0 token) đã nhận diện {localSessions.Count} buổi dạy bù (đã lưu Cache SHA-256: {shortHash}).",
                         Sessions = localSessions
                     };
+                    _guard.StoreCached(cacheKey, localRes);
+                    return localRes;
                 }
+            }
+
+            if (quotaBlocked)
+            {
+                return new AiMakeupExtractResult
+                {
+                    DailyLimit = quotaStatus.DailyLimit,
+                    UsedToday = quotaStatus.UsedToday,
+                    ErrorMessage = $"{aiError} Bạn vẫn có thể dán nội dung văn bản hoặc file Word (.docx) để dùng bộ đọc nội bộ miễn phí!"
+                };
             }
 
             if (binaryBytes != null && string.IsNullOrWhiteSpace(apiKey))
             {
                 return new AiMakeupExtractResult
                 {
+                    DailyLimit = quotaStatus.DailyLimit,
+                    UsedToday = quotaStatus.UsedToday,
                     ErrorMessage = "Để đọc trực tiếp file Ảnh hoặc PDF, Admin cần lưu Gemini API Key tại mục AI Import Excel (hoặc bạn có thể dán nội dung tin nhắn / dùng file Word .docx để đọc ngay không cần API Key)."
                 };
             }
 
             return new AiMakeupExtractResult
             {
+                DailyLimit = quotaStatus.DailyLimit,
+                UsedToday = quotaStatus.UsedToday,
                 ErrorMessage = aiError != null
                     ? $"Không thể đọc bằng Gemini AI ({aiError}) và không trích xuất được buổi dạy bù từ văn bản."
                     : "Không nhận diện được thông tin buổi dạy bù rõ ràng. Bạn vui lòng kiểm tra lại ảnh/file hoặc điền thủ công."
@@ -183,7 +282,9 @@ QUY TẮC BẮT BUỘC:
             string? rawText,
             string classCode,
             List<(int Id, string Name)> knownRooms,
-            List<(int Num, string Name, string? TimeRange)> periods)
+            List<(int Num, string Name, string? TimeRange)> periods,
+            int userId = 0,
+            string? userRole = null)
         {
             var (binaryBytes, binaryMime, extractedText) = PrepareInput(fileBytes, fileName, mimeType, rawText);
             if (binaryBytes == null && string.IsNullOrWhiteSpace(extractedText))
@@ -191,17 +292,42 @@ QUY TẮC BẮT BUỘC:
                 return new AiActivityExtractResult { ErrorMessage = "Vui lòng chọn ảnh chụp tin nhắn / file hoặc dán nội dung thông báo!" };
             }
 
+            // 1. KIỂM TRA CACHE SHA-256 TRƯỚC (0 TOKEN, KHÔNG TRỪ LƯỢT!)
+            var (cacheKey, shortHash) = _guard.ComputeSha256Key("activity", fileBytes, rawText, null);
+            if (_guard.TryGetCached<AiActivityExtractResult>(cacheKey, out var cached) && cached != null)
+            {
+                var qStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
+                cached.FromCache = true;
+                cached.CacheHash = shortHash;
+                cached.DailyLimit = qStatus.DailyLimit;
+                cached.UsedToday = qStatus.UsedToday;
+                cached.Message = $"⚡ Trúng Cache SHA-256 ({shortHash}) — 0 token, không trừ lượt AI hôm nay! Đã điền sẵn form.";
+                return cached;
+            }
+
             var apiKey = _config["AiSettings:GeminiApiKey"]?.Trim();
             string? aiError = null;
+            AiQuotaStatus quotaStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
+            bool quotaBlocked = false;
 
             if (!string.IsNullOrWhiteSpace(apiKey))
             {
-                try
+                var (allowed, reservedStatus) = await _guard.TryReserveDailyQuotaAsync(userId, userRole);
+                quotaStatus = reservedStatus;
+                if (!allowed)
                 {
-                    var periodDesc = string.Join(", ", periods.Select(p => $"Tiết {p.Num} ({p.TimeRange})"));
-                    var roomDesc = knownRooms.Any() ? string.Join(", ", knownRooms.Select(r => r.Name)) : "(chưa có)";
+                    quotaBlocked = true;
+                    aiError = $"Bạn đã dùng hết hạn mức AI Gemini hôm nay ({quotaStatus.UsedToday}/{quotaStatus.DailyLimit} lượt). Hạn mức tự làm mới vào 00:00 ngày mai.";
+                }
+                else
+                {
+                    bool geminiSucceeded = false;
+                    try
+                    {
+                        var periodDesc = string.Join(", ", periods.Select(p => $"Tiết {p.Num} ({p.TimeRange})"));
+                        var roomDesc = knownRooms.Any() ? string.Join(", ", knownRooms.Select(r => r.Name)) : "(chưa có)";
 
-                    var prompt = $@"Bạn là trợ lý AI trích xuất thông tin HOẠT ĐỘNG LỚP / HOẠT ĐỘNG ĐOÀN - TRƯỜNG từ ảnh chụp tin nhắn (Zalo, Messenger...) hoặc văn bản thông báo.
+                        var prompt = $@"Bạn là trợ lý AI trích xuất thông tin HOẠT ĐỘNG LỚP / HOẠT ĐỘNG ĐOÀN - TRƯỜNG từ ảnh chụp tin nhắn (Zalo, Messenger...) hoặc văn bản thông báo.
 Ngày hiện tại của hệ thống: {DateTime.Today:yyyy-MM-dd} ({DateTime.Today.DayOfWeek}).
 Lớp hiện tại: {classCode}.
 Danh sách Phòng học trong hệ thống: {roomDesc}.
@@ -218,20 +344,35 @@ QUY TẮC BẮT BUỘC:
 8. Description: các ghi chú khác như trang phục, nội dung chuẩn bị (VD: 'Trang phục: Lịch sự').
 9. Trả về DUY NHẤT 1 object JSON hợp lệ gồm: ActivityType, Title, TargetDate, StartPeriod, EndPeriod, Location, ParticipantScope, ParticipantNote, Description.";
 
-                    var (usedModel, jsonText) = await CallGeminiMultimodalAsync(apiKey, prompt, extractedText, binaryBytes, binaryMime);
-                    var dto = DeserializeObject<AiRawActivityDto>(jsonText);
-                    if (dto != null && !string.IsNullOrWhiteSpace(dto.Title))
-                    {
-                        var res = MapActivityDto(dto, knownRooms);
-                        res.Success = true;
-                        res.UsedAi = true;
-                        res.Message = $"✨ AI Gemini ({usedModel}) đã đọc thông báo hoạt động và tự điền form!";
-                        return res;
+                        var (usedModel, jsonText) = await CallGeminiMultimodalAsync(apiKey, prompt, extractedText, binaryBytes, binaryMime);
+                        var dto = DeserializeObject<AiRawActivityDto>(jsonText);
+                        if (dto != null && !string.IsNullOrWhiteSpace(dto.Title))
+                        {
+                            geminiSucceeded = true;
+                            var res = MapActivityDto(dto, knownRooms);
+                            res.Success = true;
+                            res.UsedAi = true;
+                            res.FromCache = false;
+                            res.CacheHash = shortHash;
+                            res.DailyLimit = quotaStatus.DailyLimit;
+                            res.UsedToday = quotaStatus.UsedToday;
+                            res.Message = $"✨ AI Gemini ({usedModel}) đã đọc thông báo và lưu Cache SHA-256 ({shortHash})!";
+                            _guard.StoreCached(cacheKey, res);
+                            return res;
+                        }
                     }
-                }
-                catch (Exception ex)
-                {
-                    aiError = ex.Message;
+                    catch (Exception ex)
+                    {
+                        aiError = ex.Message;
+                    }
+                    finally
+                    {
+                        if (!geminiSucceeded)
+                        {
+                            await _guard.RefundDailyQuotaAsync(userId);
+                            quotaStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
+                        }
+                    }
                 }
             }
 
@@ -240,22 +381,41 @@ QUY TẮC BẮT BUỘC:
                 var local = ExtractActivityLocally(extractedText, knownRooms, periods);
                 local.Success = true;
                 local.UsedAi = false;
+                local.FromCache = false;
+                local.CacheHash = shortHash;
+                local.DailyLimit = quotaStatus.DailyLimit;
+                local.UsedToday = quotaStatus.UsedToday;
                 local.Message = aiError != null
-                    ? $"⚠️ Gemini tạm bận ({aiError}), bộ đọc nội bộ đã tự điền thông tin từ nội dung tin nhắn."
-                    : "✅ Bộ đọc nội bộ đã phân tích nội dung tin nhắn và tự điền form!";
+                    ? $"⚠️ {aiError} — Đã tự động dùng bộ đọc nội bộ (0 token) để điền form!"
+                    : $"✅ Bộ đọc nội bộ (0 token) đã tự điền form (đã lưu Cache SHA-256: {shortHash})!";
+                _guard.StoreCached(cacheKey, local);
                 return local;
+            }
+
+            if (quotaBlocked)
+            {
+                return new AiActivityExtractResult
+                {
+                    DailyLimit = quotaStatus.DailyLimit,
+                    UsedToday = quotaStatus.UsedToday,
+                    ErrorMessage = $"{aiError} Bạn có thể copy-paste đoạn tin nhắn chữ để dùng bộ đọc nội bộ miễn phí!"
+                };
             }
 
             if (binaryBytes != null && string.IsNullOrWhiteSpace(apiKey))
             {
                 return new AiActivityExtractResult
                 {
+                    DailyLimit = quotaStatus.DailyLimit,
+                    UsedToday = quotaStatus.UsedToday,
                     ErrorMessage = "Để AI đọc trực tiếp ảnh chụp màn hình tin nhắn, Admin cần lưu Gemini API Key tại mục AI Import Excel (hoặc bạn có thể copy-paste đoạn tin nhắn vào ô văn bản để đọc ngay!)."
                 };
             }
 
             return new AiActivityExtractResult
             {
+                DailyLimit = quotaStatus.DailyLimit,
+                UsedToday = quotaStatus.UsedToday,
                 ErrorMessage = aiError != null
                     ? $"Không gọi được Gemini AI ({aiError}). Bạn có thể dán văn bản tin nhắn để dùng bộ đọc nội bộ."
                     : "Không nhận diện được thông tin hoạt động từ ảnh/tin nhắn."
@@ -268,7 +428,9 @@ QUY TẮC BẮT BUỘC:
             string? fileName,
             string? mimeType,
             string? rawText,
-            List<(int Num, string Name, string? TimeRange)> periods)
+            List<(int Num, string Name, string? TimeRange)> periods,
+            int userId = 0,
+            string? userRole = null)
         {
             var (binaryBytes, binaryMime, extractedText) = PrepareInput(fileBytes, fileName, mimeType, rawText);
             if (binaryBytes == null && string.IsNullOrWhiteSpace(extractedText))
@@ -276,15 +438,40 @@ QUY TẮC BẮT BUỘC:
                 return new AiPersonalEventExtractResult { ErrorMessage = "Vui lòng chọn ảnh / dán ảnh (Ctrl+V) hoặc dán nội dung tin nhắn!" };
             }
 
+            // 1. KIỂM TRA CACHE SHA-256 TRƯỚC (50 SV tải cùng 1 ảnh thông báo -> chỉ tốn 1 lần AI!)
+            var (cacheKey, shortHash) = _guard.ComputeSha256Key("personal", fileBytes, rawText, null);
+            if (_guard.TryGetCached<AiPersonalEventExtractResult>(cacheKey, out var cached) && cached != null)
+            {
+                var qStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
+                cached.FromCache = true;
+                cached.CacheHash = shortHash;
+                cached.DailyLimit = qStatus.DailyLimit;
+                cached.UsedToday = qStatus.UsedToday;
+                cached.Message = $"⚡ Trúng Cache SHA-256 ({shortHash}) — 0 token, không trừ lượt AI hôm nay!";
+                return cached;
+            }
+
             var apiKey = _config["AiSettings:GeminiApiKey"]?.Trim();
             string? aiError = null;
+            AiQuotaStatus quotaStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
+            bool quotaBlocked = false;
 
             if (!string.IsNullOrWhiteSpace(apiKey))
             {
-                try
+                var (allowed, reservedStatus) = await _guard.TryReserveDailyQuotaAsync(userId, userRole);
+                quotaStatus = reservedStatus;
+                if (!allowed)
                 {
-                    var periodDesc = string.Join(", ", periods.Select(p => $"Tiết {p.Num} ({p.TimeRange})"));
-                    var prompt = $@"Bạn là trợ lý AI trích xuất LỊCH CÁ NHÂN / SỰ KIỆN TỰ DO từ ảnh chụp tin nhắn hoặc văn bản.
+                    quotaBlocked = true;
+                    aiError = $"Bạn đã dùng hết hạn mức AI Gemini hôm nay ({quotaStatus.UsedToday}/{quotaStatus.DailyLimit} lượt). Hạn mức tự làm mới vào 00:00 ngày mai.";
+                }
+                else
+                {
+                    bool geminiSucceeded = false;
+                    try
+                    {
+                        var periodDesc = string.Join(", ", periods.Select(p => $"Tiết {p.Num} ({p.TimeRange})"));
+                        var prompt = $@"Bạn là trợ lý AI trích xuất LỊCH CÁ NHÂN / SỰ KIỆN TỰ DO từ ảnh chụp tin nhắn hoặc văn bản.
 Ngày hiện tại của hệ thống: {DateTime.Today:yyyy-MM-dd} ({DateTime.Today.DayOfWeek}).
 Khung tiết học tham chiếu: {periodDesc}.
 
@@ -295,42 +482,62 @@ Trả về DUY NHẤT 1 object JSON hợp lệ gồm:
 - StartPeriod (1..15) và EndPeriod (1..15): quy đổi từ giờ hoặc buổi sang khung tiết tương ứng (VD 19h00 -> 12..13, sáng -> 1..4, chiều -> 6..9)
 - Note: ghi chú thêm (trang phục, thành phần, nhắc việc...)";
 
-                    var (usedModel, jsonText) = await CallGeminiMultimodalAsync(apiKey, prompt, extractedText, binaryBytes, binaryMime);
-                    var dto = DeserializeObject<AiRawPersonalDto>(jsonText);
-                    if (dto != null && !string.IsNullOrWhiteSpace(dto.Title))
-                    {
-                        int sp = Math.Clamp(dto.StartPeriod > 0 ? dto.StartPeriod : 11, 1, 13);
-                        int ep = Math.Clamp(dto.EndPeriod >= sp ? dto.EndPeriod : sp, sp, 13);
-                        return new AiPersonalEventExtractResult
+                        var (usedModel, jsonText) = await CallGeminiMultimodalAsync(apiKey, prompt, extractedText, binaryBytes, binaryMime);
+                        var dto = DeserializeObject<AiRawPersonalDto>(jsonText);
+                        if (dto != null && !string.IsNullOrWhiteSpace(dto.Title))
                         {
-                            Success = true,
-                            UsedAi = true,
-                            Message = $"✨ AI Gemini ({usedModel}) đã đọc và tự điền lịch cá nhân!",
-                            Title = dto.Title.Trim(),
-                            Location = string.IsNullOrWhiteSpace(dto.Location) ? null : dto.Location.Trim(),
-                            TargetDate = NormalizeDateString(dto.TargetDate) ?? DateTime.Today.AddDays(1).ToString("yyyy-MM-dd"),
-                            StartPeriod = sp,
-                            EndPeriod = ep,
-                            Note = string.IsNullOrWhiteSpace(dto.Note) ? null : dto.Note.Trim()
-                        };
+                            geminiSucceeded = true;
+                            int sp = Math.Clamp(dto.StartPeriod > 0 ? dto.StartPeriod : 11, 1, 13);
+                            int ep = Math.Clamp(dto.EndPeriod >= sp ? dto.EndPeriod : sp, sp, 13);
+                            var res = new AiPersonalEventExtractResult
+                            {
+                                Success = true,
+                                UsedAi = true,
+                                FromCache = false,
+                                CacheHash = shortHash,
+                                DailyLimit = quotaStatus.DailyLimit,
+                                UsedToday = quotaStatus.UsedToday,
+                                Message = $"✨ AI Gemini ({usedModel}) đã đọc & lưu Cache SHA-256 ({shortHash})!",
+                                Title = dto.Title.Trim(),
+                                Location = string.IsNullOrWhiteSpace(dto.Location) ? null : dto.Location.Trim(),
+                                TargetDate = NormalizeDateString(dto.TargetDate) ?? DateTime.Today.AddDays(1).ToString("yyyy-MM-dd"),
+                                StartPeriod = sp,
+                                EndPeriod = ep,
+                                Note = string.IsNullOrWhiteSpace(dto.Note) ? null : dto.Note.Trim()
+                            };
+                            _guard.StoreCached(cacheKey, res);
+                            return res;
+                        }
                     }
-                }
-                catch (Exception ex)
-                {
-                    aiError = ex.Message;
+                    catch (Exception ex)
+                    {
+                        aiError = ex.Message;
+                    }
+                    finally
+                    {
+                        if (!geminiSucceeded)
+                        {
+                            await _guard.RefundDailyQuotaAsync(userId);
+                            quotaStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
+                        }
+                    }
                 }
             }
 
             if (!string.IsNullOrWhiteSpace(extractedText))
             {
                 var localAct = ExtractActivityLocally(extractedText, new List<(int, string)>(), periods);
-                return new AiPersonalEventExtractResult
+                var localRes = new AiPersonalEventExtractResult
                 {
                     Success = true,
                     UsedAi = false,
+                    FromCache = false,
+                    CacheHash = shortHash,
+                    DailyLimit = quotaStatus.DailyLimit,
+                    UsedToday = quotaStatus.UsedToday,
                     Message = aiError != null
-                        ? $"⚠️ Gemini tạm bận ({aiError}), bộ đọc nội bộ đã tự điền lịch cá nhân từ văn bản."
-                        : "✅ Bộ đọc nội bộ đã phân tích tin nhắn và tự điền lịch cá nhân!",
+                        ? $"⚠️ {aiError} — Đã tự động dùng bộ đọc nội bộ (0 token)!"
+                        : $"✅ Bộ đọc nội bộ (0 token) đã tự điền lịch cá nhân (đã lưu Cache SHA-256: {shortHash})!",
                     Title = localAct.Title,
                     Location = localAct.CustomLocation,
                     TargetDate = localAct.TargetDate,
@@ -338,18 +545,34 @@ Trả về DUY NHẤT 1 object JSON hợp lệ gồm:
                     EndPeriod = localAct.EndPeriod,
                     Note = string.Join(" | ", new[] { localAct.ParticipantNote, localAct.Description }.Where(s => !string.IsNullOrWhiteSpace(s)))
                 };
+                _guard.StoreCached(cacheKey, localRes);
+                return localRes;
+            }
+
+            if (quotaBlocked)
+            {
+                return new AiPersonalEventExtractResult
+                {
+                    DailyLimit = quotaStatus.DailyLimit,
+                    UsedToday = quotaStatus.UsedToday,
+                    ErrorMessage = $"{aiError} Bạn có thể dán đoạn văn bản tin nhắn để dùng bộ đọc nội bộ miễn phí!"
+                };
             }
 
             if (binaryBytes != null && string.IsNullOrWhiteSpace(apiKey))
             {
                 return new AiPersonalEventExtractResult
                 {
+                    DailyLimit = quotaStatus.DailyLimit,
+                    UsedToday = quotaStatus.UsedToday,
                     ErrorMessage = "Để đọc trực tiếp ảnh chụp màn hình, Admin cần lưu Gemini API Key (hoặc bạn dán nội dung chữ của tin nhắn để tự điền ngay không cần API Key!)."
                 };
             }
 
             return new AiPersonalEventExtractResult
             {
+                DailyLimit = quotaStatus.DailyLimit,
+                UsedToday = quotaStatus.UsedToday,
                 ErrorMessage = aiError != null
                     ? $"Không gọi được Gemini AI ({aiError})."
                     : "Không trích xuất được lịch từ ảnh/tin nhắn."
@@ -614,16 +837,38 @@ Trả về DUY NHẤT 1 object JSON hợp lệ gồm:
             var resolvedClasses = ResolveMultipleClasses(raw.Classes ?? new List<string>(), knownClasses);
             var (subjId, subjName, subjWarn) = MatchSubject(raw.SubjectName, teacherSubjects);
             var (roomId, roomName) = MatchRoom(raw.RoomName, knownRooms);
-            int sp = Math.Clamp(raw.StartPeriod > 0 ? raw.StartPeriod : 1, 1, 13);
-            int ep = Math.Clamp(raw.EndPeriod >= sp ? raw.EndPeriod : sp, sp, 13);
+
+            var origDate = NormalizeDateString(raw.OriginalDate);
+            var targetDate = NormalizeDateString(raw.TargetDate);
+
+            string reqType = (raw.RequestType ?? string.Empty).Trim();
+            if (!string.Equals(reqType, "Reschedule", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(reqType, "CancelSession", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(reqType, "MakeupOnly", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrEmpty(origDate) && !string.IsNullOrEmpty(targetDate)) reqType = "Reschedule";
+                else if (!string.IsNullOrEmpty(origDate)) reqType = "CancelSession";
+                else reqType = "MakeupOnly";
+            }
+
+            int? origSp = raw.OriginalStartPeriod.HasValue && raw.OriginalStartPeriod.Value > 0 ? Math.Clamp(raw.OriginalStartPeriod.Value, 1, 13) : null;
+            int? origEp = raw.OriginalEndPeriod.HasValue && origSp.HasValue ? Math.Clamp(raw.OriginalEndPeriod.Value, origSp.Value, 13) : origSp;
+
+            int sp = Math.Clamp(raw.StartPeriod > 0 ? raw.StartPeriod : (origSp ?? 1), 1, 13);
+            int ep = Math.Clamp(raw.EndPeriod >= sp ? raw.EndPeriod : (origEp ?? sp), sp, 13);
 
             return new ExtractedMakeupSession
             {
+                RequestType = reqType,
                 Classes = resolvedClasses,
                 SubjectId = subjId,
                 SubjectName = subjName,
                 SubjectNotAssignedWarning = subjWarn,
-                TargetDate = NormalizeDateString(raw.TargetDate) ?? DateTime.Today.AddDays(1).ToString("yyyy-MM-dd"),
+                OriginalDate = origDate,
+                OriginalStartPeriod = origSp,
+                OriginalEndPeriod = origEp,
+                OriginalRoomName = string.IsNullOrWhiteSpace(raw.OriginalRoomName) ? null : raw.OriginalRoomName.Trim(),
+                TargetDate = targetDate ?? origDate ?? DateTime.Today.AddDays(1).ToString("yyyy-MM-dd"),
                 StartPeriod = sp,
                 EndPeriod = ep,
                 RoomId = roomId,
@@ -632,34 +877,16 @@ Trả về DUY NHẤT 1 object JSON hợp lệ gồm:
             };
         }
 
-        private static List<ExtractedMakeupSession> ExtractMakeupLocally(
-            string text,
+        private static List<ExtractedMakeupSession> ParseSessionLines(
+            string sectionText,
             List<string> knownClasses,
             List<(int Id, string Code, string Name)> teacherSubjects,
             List<(int Id, string Name)> knownRooms,
-            List<(int Num, string Name, string? TimeRange)> periods)
+            List<(int Num, string Name, string? TimeRange)> periods,
+            string globalReason)
         {
-            var results = new List<ExtractedMakeupSession>();
-
-            // Lấy lý do xin nghỉ nếu là mẫu "Đơn xin đổi lịch dạy"
-            string globalReason = string.Empty;
-            var reasonMatch = Regex.Match(text, @"Lý do(?: xin nghỉ)?\s*:\s*([^\r\n]+)", RegexOptions.IgnoreCase);
-            if (reasonMatch.Success)
-            {
-                globalReason = reasonMatch.Groups[1].Value.Trim();
-            }
-
-            // Nếu văn bản có cả "Lịch xin nghỉ" và "Lịch đăng ký dạy bù", chỉ lấy phần dạy bù!
-            string targetSection = text;
-            var makeupSectionIdx = text.IndexOf("dạy bù", StringComparison.OrdinalIgnoreCase);
-            var leaveSectionIdx = text.IndexOf("xin nghỉ", StringComparison.OrdinalIgnoreCase);
-            if (makeupSectionIdx > 0 && leaveSectionIdx >= 0 && makeupSectionIdx > leaveSectionIdx)
-            {
-                targetSection = text.Substring(makeupSectionIdx);
-            }
-
-            // Kiểm tra từng dòng có chứa ngày tháng (VD dòng bảng Word/text hoặc tin nhắn)
-            var lines = targetSection.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            var list = new List<ExtractedMakeupSession>();
+            var lines = sectionText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             foreach (var rawLine in lines)
             {
                 var line = rawLine.Trim();
@@ -675,7 +902,7 @@ Trả về DUY NHẤT 1 object JSON hợp lệ gồm:
 
                 if (matchedClasses.Any() || roomId.HasValue || subjId.HasValue)
                 {
-                    results.Add(new ExtractedMakeupSession
+                    list.Add(new ExtractedMakeupSession
                     {
                         Classes = matchedClasses,
                         SubjectId = subjId,
@@ -690,24 +917,143 @@ Trả về DUY NHẤT 1 object JSON hợp lệ gồm:
                     });
                 }
             }
+            return list;
+        }
 
-            // Nếu là 1 đoạn tin nhắn ngắn trải nhiều dòng (không có bảng), gom toàn bộ văn bản thành 1 buổi
+        private static List<ExtractedMakeupSession> ExtractMakeupLocally(
+            string text,
+            List<string> knownClasses,
+            List<(int Id, string Code, string Name)> teacherSubjects,
+            List<(int Id, string Name)> knownRooms,
+            List<(int Num, string Name, string? TimeRange)> periods)
+        {
+            string globalReason = string.Empty;
+            var reasonMatch = Regex.Match(text, @"Lý do(?: xin nghỉ)?\s*:\s*([^\r\n]+)", RegexOptions.IgnoreCase);
+            if (reasonMatch.Success)
+            {
+                globalReason = reasonMatch.Groups[1].Value.Trim();
+            }
+
+            // Phát hiện rõ 2 phần: "Lịch xin nghỉ" (cũ cần xóa) và "Lịch đăng ký dạy bù" (mới)
+            var leaveHeader = Regex.Match(text, @"Lịch\s+xin\s+nghỉ\s*:?", RegexOptions.IgnoreCase);
+            var makeupHeader = Regex.Match(text, @"Lịch\s+(?:đăng\s+ký\s+)?dạy\s+bù[^:\r\n]*:?", RegexOptions.IgnoreCase);
+
+            var leaveRows = new List<ExtractedMakeupSession>();
+            var makeupRows = new List<ExtractedMakeupSession>();
+
+            if (leaveHeader.Success && makeupHeader.Success && makeupHeader.Index > leaveHeader.Index)
+            {
+                var leavePart = text.Substring(leaveHeader.Index + leaveHeader.Length, makeupHeader.Index - (leaveHeader.Index + leaveHeader.Length));
+                var makeupPart = text.Substring(makeupHeader.Index + makeupHeader.Length);
+                leaveRows = ParseSessionLines(leavePart, knownClasses, teacherSubjects, knownRooms, periods, globalReason);
+                makeupRows = ParseSessionLines(makeupPart, knownClasses, teacherSubjects, knownRooms, periods, globalReason);
+            }
+            else if (leaveHeader.Success && !makeupHeader.Success)
+            {
+                var leavePart = text.Substring(leaveHeader.Index + leaveHeader.Length);
+                leaveRows = ParseSessionLines(leavePart, knownClasses, teacherSubjects, knownRooms, periods, globalReason);
+            }
+            else if (makeupHeader.Success)
+            {
+                var makeupPart = text.Substring(makeupHeader.Index + makeupHeader.Length);
+                makeupRows = ParseSessionLines(makeupPart, knownClasses, teacherSubjects, knownRooms, periods, globalReason);
+            }
+            else
+            {
+                var parsed = ParseSessionLines(text, knownClasses, teacherSubjects, knownRooms, periods, globalReason);
+                bool looksCancelOnly = Regex.IsMatch(text, @"\b(xin nghỉ|hủy buổi|xóa buổi|nghỉ học)\b", RegexOptions.IgnoreCase)
+                                    && !Regex.IsMatch(text, @"\b(dạy bù|học bù|chuyển sang|đổi sang|dời sang)\b", RegexOptions.IgnoreCase);
+                if (looksCancelOnly) leaveRows = parsed;
+                else makeupRows = parsed;
+            }
+
+            // Tự động ghép cặp từng buổi Lịch xin nghỉ (cũ) <-> Lịch dạy bù (mới) cùng lớp thành "Reschedule"!
+            var results = new List<ExtractedMakeupSession>();
+            var usedLeaveIndices = new HashSet<int>();
+
+            foreach (var mk in makeupRows)
+            {
+                string mkKey = string.Join("|", mk.Classes.OrderBy(c => c, StringComparer.OrdinalIgnoreCase));
+                int matchedLeaveIdx = -1;
+
+                for (int i = 0; i < leaveRows.Count; i++)
+                {
+                    if (usedLeaveIndices.Contains(i)) continue;
+                    string lvKey = string.Join("|", leaveRows[i].Classes.OrderBy(c => c, StringComparer.OrdinalIgnoreCase));
+                    if (string.Equals(mkKey, lvKey, StringComparison.OrdinalIgnoreCase) ||
+                        leaveRows[i].Classes.Any(lc => mk.Classes.Contains(lc, StringComparer.OrdinalIgnoreCase)))
+                    {
+                        matchedLeaveIdx = i;
+                        break;
+                    }
+                }
+
+                if (matchedLeaveIdx >= 0)
+                {
+                    usedLeaveIndices.Add(matchedLeaveIdx);
+                    var lv = leaveRows[matchedLeaveIdx];
+                    mk.RequestType = "Reschedule";
+                    mk.OriginalDate = lv.TargetDate;
+                    mk.OriginalStartPeriod = lv.StartPeriod;
+                    mk.OriginalEndPeriod = lv.EndPeriod;
+                    mk.OriginalRoomName = lv.RoomName;
+                }
+                else
+                {
+                    mk.RequestType = "MakeupOnly";
+                }
+                results.Add(mk);
+            }
+
+            // Các buổi xin nghỉ chưa có buổi bù tương ứng -> "CancelSession" (Xóa/Nghỉ buổi cũ)
+            for (int i = 0; i < leaveRows.Count; i++)
+            {
+                if (usedLeaveIndices.Contains(i)) continue;
+                var lv = leaveRows[i];
+                results.Add(new ExtractedMakeupSession
+                {
+                    RequestType = "CancelSession",
+                    Classes = lv.Classes,
+                    SubjectId = lv.SubjectId,
+                    SubjectName = lv.SubjectName,
+                    SubjectNotAssignedWarning = lv.SubjectNotAssignedWarning,
+                    OriginalDate = lv.TargetDate,
+                    OriginalStartPeriod = lv.StartPeriod,
+                    OriginalEndPeriod = lv.EndPeriod,
+                    OriginalRoomName = lv.RoomName,
+                    TargetDate = lv.TargetDate,
+                    StartPeriod = lv.StartPeriod,
+                    EndPeriod = lv.EndPeriod,
+                    RoomId = lv.RoomId,
+                    RoomName = lv.RoomName,
+                    Reason = globalReason
+                });
+            }
+
+            // Nếu là 1 đoạn tin nhắn ngắn (không có bảng), gom toàn bộ văn bản thành 1 mục
             if (!results.Any())
             {
-                var dateStr = ExtractDateFromText(targetSection) ?? DateTime.Today.AddDays(1).ToString("yyyy-MM-dd");
-                var (sp, ep) = ExtractPeriodOrTimeRange(targetSection, periods);
-                var matchedClasses = ExtractClassesFromText(targetSection, knownClasses);
-                var (roomId, roomName) = MatchRoomInText(targetSection, knownRooms);
-                var (subjId, subjName, subjWarn) = MatchSubjectInText(targetSection, teacherSubjects);
+                var dateStr = ExtractDateFromText(text) ?? DateTime.Today.AddDays(1).ToString("yyyy-MM-dd");
+                var (sp, ep) = ExtractPeriodOrTimeRange(text, periods);
+                var matchedClasses = ExtractClassesFromText(text, knownClasses);
+                var (roomId, roomName) = MatchRoomInText(text, knownRooms);
+                var (subjId, subjName, subjWarn) = MatchSubjectInText(text, teacherSubjects);
+                bool isCancel = Regex.IsMatch(text, @"\b(xin nghỉ|hủy buổi|xóa buổi)\b", RegexOptions.IgnoreCase)
+                             && !Regex.IsMatch(text, @"\b(dạy bù|học bù|chuyển sang|đổi sang|dời sang)\b", RegexOptions.IgnoreCase);
 
                 if (matchedClasses.Any() || roomId.HasValue || subjId.HasValue)
                 {
                     results.Add(new ExtractedMakeupSession
                     {
+                        RequestType = isCancel ? "CancelSession" : "MakeupOnly",
                         Classes = matchedClasses,
                         SubjectId = subjId,
                         SubjectName = subjName,
                         SubjectNotAssignedWarning = subjWarn,
+                        OriginalDate = isCancel ? dateStr : null,
+                        OriginalStartPeriod = isCancel ? sp : null,
+                        OriginalEndPeriod = isCancel ? ep : null,
+                        OriginalRoomName = isCancel ? roomName : null,
                         TargetDate = dateStr,
                         StartPeriod = sp,
                         EndPeriod = ep,
@@ -715,7 +1061,7 @@ Trả về DUY NHẤT 1 object JSON hợp lệ gồm:
                         RoomName = roomName,
                         Reason = !string.IsNullOrWhiteSpace(globalReason)
                             ? globalReason
-                            : (targetSection.Length > 120 ? targetSection.Substring(0, 120) : targetSection)
+                            : (text.Length > 120 ? text.Substring(0, 120) : text)
                     });
                 }
             }
@@ -1061,8 +1407,13 @@ Trả về DUY NHẤT 1 object JSON hợp lệ gồm:
 
         private class AiRawMakeupDto
         {
+            public string? RequestType { get; set; }
             public List<string>? Classes { get; set; }
             public string? SubjectName { get; set; }
+            public string? OriginalDate { get; set; }
+            public int? OriginalStartPeriod { get; set; }
+            public int? OriginalEndPeriod { get; set; }
+            public string? OriginalRoomName { get; set; }
             public string? TargetDate { get; set; }
             public int StartPeriod { get; set; }
             public int EndPeriod { get; set; }

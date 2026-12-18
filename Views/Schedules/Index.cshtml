@@ -5,6 +5,9 @@
     var periods = ViewBag.Periods as List<TimetableApp.Models.Period> ?? new List<TimetableApp.Models.Period>();
     var periodLookup = periods.ToDictionary(p => p.PeriodNumber, p => p);
     var classList = ViewBag.ClassList as List<string> ?? new List<string>();
+    var semesters = ViewBag.Semesters as List<TimetableApp.Models.Semester> ?? new List<TimetableApp.Models.Semester>();
+    int selectedSemesterId = ViewBag.SelectedSemesterId is int semIdVal ? semIdVal : 0;
+    string? selectedSemesterName = ViewBag.SelectedSemesterName as string;
     var approvedActivities = ViewBag.ApprovedActivities as List<TimetableApp.Models.ClassActivityRequest> ?? new List<TimetableApp.Models.ClassActivityRequest>();
     var personalEvents = ViewBag.PersonalEvents as List<TimetableApp.Models.PersonalEvent> ?? new List<TimetableApp.Models.PersonalEvent>();
 
@@ -214,10 +217,39 @@
         <div class="text-secondary small fw-semibold mt-1">
             📅 @Lang.T("Từ ngày", "From") <strong class="text-dark">@weekStart.ToString("dd/MM/yyyy")</strong>
             @Lang.T("đến ngày", "to") <strong class="text-dark">@weekEnd.ToString("dd/MM/yyyy")</strong>
+            @if (!string.IsNullOrWhiteSpace(selectedSemesterName))
+            {
+                <span class="badge bg-primary-subtle text-primary border border-primary-subtle ms-2">🗓️ @selectedSemesterName</span>
+            }
         </div>
     </div>
 
-    <div class="d-flex flex-wrap gap-2">
+    <div class="d-flex flex-wrap gap-2 tt-no-print">
+        @* Nhóm nút Xuất Excel / Đồng bộ lịch .ics / In PDF *@
+        <div class="btn-group btn-group-sm" role="group">
+            <a asp-action="ExportExcel"
+               asp-route-className="@ViewBag.SelectedClass"
+               asp-route-teacherId="@ViewBag.SelectedTeacherId"
+               asp-route-roomId="@ViewBag.SelectedRoomId"
+               asp-route-semesterId="@selectedSemesterId"
+               asp-route-weekDate="@currentWeekStr"
+               class="btn btn-outline-success" title="@Lang.T("Tải file Excel Thời khóa biểu tuần", "Download Weekly Timetable Excel")">
+                📥 Excel
+            </a>
+            <a asp-action="ExportIcs"
+               asp-route-className="@ViewBag.SelectedClass"
+               asp-route-teacherId="@ViewBag.SelectedTeacherId"
+               asp-route-roomId="@ViewBag.SelectedRoomId"
+               asp-route-semesterId="@selectedSemesterId"
+               asp-route-weekDate="@currentWeekStr"
+               class="btn btn-outline-primary" title="@Lang.T("Tải file .ics đồng bộ Google Calendar / iPhone", "Export .ics for Google/Apple Calendar")">
+                📆 .ICS
+            </a>
+            <button type="button" class="btn btn-outline-dark" onclick="window.print()" title="@Lang.T("In hoặc Lưu bản PDF", "Print or Save as PDF")">
+                🖨️ PDF
+            </button>
+        </div>
+
         @if (isAdmin)
         {
             <a asp-controller="ExcelImport" asp-action="Index" class="btn btn-outline-success btn-sm">🤖 @Lang.T("AI Import Excel", "AI Excel Import")</a>
@@ -278,19 +310,20 @@
 }
 
 @* ================= PHẦN 2: ĐIỀU HƯỚNG TUẦN & BỘ LỌC ================= *@
-<div class="card shadow-sm border-0 mb-3 bg-white">
+<div class="card shadow-sm border-0 mb-3 bg-white tt-no-print">
     <div class="card-body py-3">
         <div class="d-flex flex-wrap justify-content-between align-items-center pb-2 mb-2 border-bottom gap-2">
             <div class="btn-group btn-group-sm" role="group">
-                <a asp-action="Index" asp-route-className="@ViewBag.SelectedClass" asp-route-teacherId="@ViewBag.SelectedTeacherId" asp-route-roomId="@ViewBag.SelectedRoomId" asp-route-weekDate="@prevWeekStr" class="btn btn-outline-primary">@Lang.T("◀ Tuần trước", "◀ Prev")</a>
-                <a asp-action="Index" asp-route-className="@ViewBag.SelectedClass" asp-route-teacherId="@ViewBag.SelectedTeacherId" asp-route-roomId="@ViewBag.SelectedRoomId" asp-route-weekDate="@todayStr" class="btn btn-primary fw-semibold">@Lang.T("Hôm nay", "Today")</a>
-                <a asp-action="Index" asp-route-className="@ViewBag.SelectedClass" asp-route-teacherId="@ViewBag.SelectedTeacherId" asp-route-roomId="@ViewBag.SelectedRoomId" asp-route-weekDate="@nextWeekStr" class="btn btn-outline-primary">@Lang.T("Tuần sau ▶", "Next ▶")</a>
+                <a asp-action="Index" asp-route-className="@ViewBag.SelectedClass" asp-route-teacherId="@ViewBag.SelectedTeacherId" asp-route-roomId="@ViewBag.SelectedRoomId" asp-route-semesterId="@selectedSemesterId" asp-route-weekDate="@prevWeekStr" class="btn btn-outline-primary">@Lang.T("◀ Tuần trước", "◀ Prev")</a>
+                <a asp-action="Index" asp-route-className="@ViewBag.SelectedClass" asp-route-teacherId="@ViewBag.SelectedTeacherId" asp-route-roomId="@ViewBag.SelectedRoomId" asp-route-semesterId="@selectedSemesterId" asp-route-weekDate="@todayStr" class="btn btn-primary fw-semibold">@Lang.T("Hôm nay", "Today")</a>
+                <a asp-action="Index" asp-route-className="@ViewBag.SelectedClass" asp-route-teacherId="@ViewBag.SelectedTeacherId" asp-route-roomId="@ViewBag.SelectedRoomId" asp-route-semesterId="@selectedSemesterId" asp-route-weekDate="@nextWeekStr" class="btn btn-outline-primary">@Lang.T("Tuần sau ▶", "Next ▶")</a>
             </div>
 
             <form asp-action="Index" method="get" class="d-flex align-items-center gap-2">
                 <input type="hidden" name="className" value="@ViewBag.SelectedClass" />
                 <input type="hidden" name="teacherId" value="@ViewBag.SelectedTeacherId" />
                 <input type="hidden" name="roomId" value="@ViewBag.SelectedRoomId" />
+                <input type="hidden" name="semesterId" value="@selectedSemesterId" />
                 <label class="small fw-bold text-secondary mb-0 text-nowrap">@Lang.T("Chọn ngày:", "Date:")</label>
                 <input type="date" name="weekDate" value="@currentWeekStr" class="form-control form-control-sm" style="width: 145px;" onchange="this.form.submit()" />
             </form>
@@ -300,9 +333,25 @@
             <input type="hidden" name="weekDate" value="@currentWeekStr" />
             <input type="hidden" name="viewAll" value="true" />
 
+            @if (semesters.Any())
+            {
+                <div class="col-6 col-md-2">
+                    <label class="form-label small fw-bold mb-1">🗓️ @Lang.T("Học kỳ", "Semester")</label>
+                    <select name="semesterId" class="form-select form-select-sm">
+                        <option value="0" selected="@(selectedSemesterId == 0)">@Lang.T("-- Tất cả kỳ --", "-- All Terms --")</option>
+                        @foreach (var sem in semesters)
+                        {
+                            <option value="@sem.SemesterId" selected="@(selectedSemesterId == sem.SemesterId)">
+                                @sem.Name @(sem.IsActive ? "★" : "")
+                            </option>
+                        }
+                    </select>
+                </div>
+            }
+
             @if (!isStudent)
             {
-                <div class="col-12 col-md-3">
+                <div class="col-6 col-md-3">
                     <label class="form-label small fw-bold mb-1">@Lang.T("Lọc theo Lớp (xem lịch trống)", "Filter by Class")</label>
                     <select name="className" class="form-select form-select-sm">
                         <option value="">@Lang.T("-- Tất cả các lớp --", "-- All classes --")</option>
@@ -314,14 +363,14 @@
                 </div>
             }
 
-            <div class="col-6 col-md-3">
+            <div class="col-6 col-md-2">
                 <label class="form-label small fw-bold mb-1">@Lang.T("Giảng viên", "Lecturer")</label>
                 <select name="teacherId" class="form-select form-select-sm" asp-items="ViewBag.TeacherList">
                     <option value="">@Lang.T("-- Tất cả GV --", "-- All --")</option>
                 </select>
             </div>
 
-            <div class="col-6 col-md-3">
+            <div class="col-6 col-md-2">
                 <label class="form-label small fw-bold mb-1">@Lang.T("Phòng học", "Room")</label>
                 <select name="roomId" class="form-select form-select-sm" asp-items="ViewBag.RoomList">
                     <option value="">@Lang.T("-- Tất cả phòng --", "-- All --")</option>
@@ -743,29 +792,6 @@
                     <div class="modal-body" id="personalModalBody">
                         <input type="hidden" name="returnWeekDate" value="@currentWeekStr" />
 
-                        @* KHUNG AI ĐỌC ẢNH TIN NHẮN / CTRL+V / DÁN CHỮ TRONG MODAL LỊCH TỰ DO *@
-                        <div class="border border-info rounded p-2 mb-3 bg-info-subtle bg-opacity-25">
-                            <div class="small fw-bold text-primary mb-1">
-                                📷 @Lang.T("AI Đọc ảnh tin nhắn / Ctrl+V / Dán chữ để điền nhanh", "AI Read Screenshot / Ctrl+V / Text to Auto-fill")
-                            </div>
-                            <div class="row g-1 align-items-center">
-                                <div class="col-7">
-                                    <input type="file" id="aiPevFile" accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt" class="form-control form-control-sm" />
-                                </div>
-                                <div class="col-5">
-                                    <button type="button" id="btnAiPevExtract" class="btn btn-primary btn-sm w-100 fw-semibold" onclick="runAiPevExtract()">
-                                        ✨ @Lang.T("AI Tự điền", "AI Auto-fill")
-                                    </button>
-                                </div>
-                                <div class="col-12 mt-1">
-                                    <textarea id="aiPevText" rows="2" class="form-control form-control-sm"
-                                              placeholder="@Lang.T("Hoặc dán nội dung tin nhắn / bấm Ctrl+V dán ảnh chụp màn hình vào đây...", "Or paste text / press Ctrl+V to paste a screenshot here...")"></textarea>
-                                </div>
-                            </div>
-                            <div id="aiPevPasteInfo" class="small text-primary fw-semibold mt-1 d-none"></div>
-                            <div id="aiPevStatus" class="small mt-1 d-none"></div>
-                        </div>
-
                         <div class="mb-3">
                             <label class="form-label fw-bold">@Lang.T("Nội dung lịch cá nhân", "Event Title") <span class="text-danger">*</span></label>
                             <input name="title" id="pevTitle" class="form-control" placeholder="@Lang.T("VD: Tự học tiếng Anh, Họp nhóm, Làm thêm...", "e.g. Self-study, Group meeting...")" required />
@@ -976,68 +1002,6 @@
             document.getElementById('movePevStart').value = btn.getAttribute('data-start') || '1';
             document.getElementById('movePevEnd').value = btn.getAttribute('data-end') || '1';
             new bootstrap.Modal(document.getElementById('movePersonalModal')).show();
-        }
-
-        let pastedPevBlob = null;
-        document.getElementById('personalModalBody')?.addEventListener('paste', function (e) {
-            const items = e.clipboardData?.items || [];
-            for (const item of items) {
-                if (item.type && item.type.startsWith('image/')) {
-                    pastedPevBlob = item.getAsFile();
-                    const info = document.getElementById('aiPevPasteInfo');
-                    if (info) {
-                        info.textContent = '📋 Đã nhận ảnh từ Clipboard (Ctrl+V) — bấm "AI Tự điền"!';
-                        info.classList.remove('d-none');
-                    }
-                    break;
-                }
-            }
-        });
-
-        async function runAiPevExtract() {
-            const statusEl = document.getElementById('aiPevStatus');
-            const btn = document.getElementById('btnAiPevExtract');
-            const fileInput = document.getElementById('aiPevFile');
-            const textInput = document.getElementById('aiPevText');
-            const token = document.querySelector('#personalEventModal input[name="__RequestVerificationToken"]')?.value || '';
-
-            const fd = new FormData();
-            fd.append('__RequestVerificationToken', token);
-            if (fileInput?.files?.length > 0) {
-                fd.append('mediaFile', fileInput.files[0]);
-            } else if (pastedPevBlob) {
-                fd.append('mediaFile', pastedPevBlob, 'pasted.png');
-            }
-            fd.append('messageText', textInput?.value || '');
-
-            btn.disabled = true;
-            statusEl.className = 'small text-primary mt-1';
-            statusEl.textContent = '⏳ Đang phân tích ảnh/tin nhắn...';
-            statusEl.classList.remove('d-none');
-
-            try {
-                const resp = await fetch('@Url.Action("ExtractFromMedia", "PersonalEvents")', { method: 'POST', body: fd });
-                const data = await resp.json();
-                if (!data.success) {
-                    statusEl.className = 'small text-danger fw-semibold mt-1';
-                    statusEl.textContent = '⚠️ ' + (data.errorMessage || 'Không đọc được lịch cá nhân.');
-                    return;
-                }
-                if (data.title) document.getElementById('pevTitle').value = data.title;
-                if (data.location !== undefined && data.location !== null) document.getElementById('pevLocation').value = data.location;
-                if (data.targetDate) document.getElementById('pevDate').value = data.targetDate;
-                if (data.startPeriod) document.getElementById('pevStart').value = data.startPeriod;
-                if (data.endPeriod) document.getElementById('pevEnd').value = data.endPeriod;
-                if (data.note) document.getElementById('pevNote').value = data.note;
-
-                statusEl.className = 'small text-success fw-semibold mt-1';
-                statusEl.textContent = data.message;
-            } catch (err) {
-                statusEl.className = 'small text-danger mt-1';
-                statusEl.textContent = '❌ Lỗi: ' + err.message;
-            } finally {
-                btn.disabled = false;
-            }
         }
 
         document.addEventListener('DOMContentLoaded', function () {

@@ -1,0 +1,351 @@
+@model TimetableApp.Controllers.DashboardViewModel
+
+@{
+    ViewData["Title"] = Lang.T("Thống kê & Tiến độ Giảng dạy", "Analytics & Teaching Progress");
+    int totalSlotCount = Math.Max(1, Model.MorningSessions + Model.AfternoonSessions + Model.EveningSessions);
+    int pctMorning = (int)Math.Round(100.0 * Model.MorningSessions / totalSlotCount);
+    int pctAfternoon = (int)Math.Round(100.0 * Model.AfternoonSessions / totalSlotCount);
+    int pctEvening = (int)Math.Round(100.0 * Model.EveningSessions / totalSlotCount);
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
+    <div>
+        <h2 class="text-primary fw-bold mb-0">
+            📊 @(Model.IsAdmin
+                ? Lang.T("Bảng điều khiển & Thống kê Hệ thống", "Admin Analytics Dashboard")
+                : Lang.T($"Thống kê Tiến độ Giảng dạy — {Model.TeacherName}", $"Teaching Progress — {Model.TeacherName}"))
+        </h2>
+        <div class="small text-muted">
+            @Lang.T("Theo dõi tổng quan lịch học, tỷ lệ sử dụng phòng theo ca Sáng/Chiều/Tối và tiến độ dạy bù / xin nghỉ.", "Monitor timetable distribution, room utilization across Morning/Afternoon/Evening, and makeup/cancelled progress.")
+        </div>
+    </div>
+
+    <form asp-action="Index" method="get" class="d-flex align-items-center gap-2">
+        <label class="small fw-bold mb-0 text-nowrap">🗓️ @Lang.T("Học kỳ:", "Semester:")</label>
+        <select name="semesterId" class="form-select form-select-sm" style="min-width: 210px;" onchange="this.form.submit()">
+            <option value="0" selected="@(Model.SelectedSemesterId == 0)">@Lang.T("-- Tất cả các học kỳ --", "-- All Semesters --")</option>
+            @foreach (var sem in Model.Semesters)
+            {
+                <option value="@sem.SemesterId" selected="@(Model.SelectedSemesterId == sem.SemesterId)">
+                    @sem.Name @(sem.IsActive ? "★" : "")
+                </option>
+            }
+        </select>
+    </form>
+</div>
+
+@if (Model.IsAdmin)
+{
+    @* ================= KPI TỔNG QUAN CHO ADMIN ================= *@
+    <div class="row g-3 mb-3">
+        <div class="col-6 col-md-4 col-xl-2">
+            <div class="card border-0 shadow-sm bg-white p-3 h-100">
+                <div class="small text-muted">🏫 @Lang.T("Lớp học", "Classes")</div>
+                <div class="fs-3 fw-bold text-primary">@Model.TotalClasses</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-4 col-xl-2">
+            <div class="card border-0 shadow-sm bg-white p-3 h-100">
+                <div class="small text-muted">🎓 @Lang.T("Sinh viên", "Students")</div>
+                <div class="fs-3 fw-bold text-success">@Model.TotalStudents</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-4 col-xl-2">
+            <div class="card border-0 shadow-sm bg-white p-3 h-100">
+                <div class="small text-muted">👨‍🏫 @Lang.T("Giảng viên", "Lecturers")</div>
+                <div class="fs-3 fw-bold text-info">@Model.TotalTeachers</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-4 col-xl-2">
+            <div class="card border-0 shadow-sm bg-white p-3 h-100">
+                <div class="small text-muted">🚪 @Lang.T("Phòng học", "Rooms")</div>
+                <div class="fs-3 fw-bold text-dark">@Model.TotalRooms</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-4 col-xl-2">
+            <a asp-controller="MakeupRequests" asp-action="Index" class="text-decoration-none">
+                <div class="card border-0 shadow-sm bg-white p-3 h-100">
+                    <div class="small text-muted">⏳ @Lang.T("Đơn bù chờ duyệt", "Pending Makeup")</div>
+                    <div class="fs-3 fw-bold text-warning">@Model.PendingMakeupCount</div>
+                </div>
+            </a>
+        </div>
+        <div class="col-6 col-md-4 col-xl-2">
+            <a asp-controller="Account" asp-action="ResetPasswordRequests" class="text-decoration-none">
+                <div class="card border-0 shadow-sm bg-white p-3 h-100">
+                    <div class="small text-muted">🔑 @Lang.T("Chờ reset MK", "Reset Requests")</div>
+                    <div class="fs-3 fw-bold text-danger">@Model.PendingResetPasswordCount</div>
+                </div>
+            </a>
+        </div>
+    </div>
+}
+else
+{
+    @* ================= KPI TIẾN ĐỘ CHO GIẢNG VIÊN ================= *@
+    <div class="row g-3 mb-3">
+        <div class="col-6 col-md-3">
+            <div class="card border-0 shadow-sm bg-white p-3 h-100">
+                <div class="small text-muted">📚 @Lang.T("Tổng tiết theo TKB", "Scheduled Periods")</div>
+                <div class="fs-3 fw-bold text-primary">@Model.TeacherScheduledPeriods</div>
+                <div class="small text-muted">@Model.TeacherRegularSessions @Lang.T("nhóm lịch cố định", "regular slots")</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="card border-0 shadow-sm bg-white p-3 h-100">
+                <div class="small text-muted">🗑️ @Lang.T("Tiết đã xin nghỉ / dời", "Cancelled / Moved")</div>
+                <div class="fs-3 fw-bold text-danger">@Model.TeacherCancelledPeriods</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="card border-0 shadow-sm bg-white p-3 h-100">
+                <div class="small text-muted">⚡ @Lang.T("Tiết đã dạy bù", "Makeup Completed")</div>
+                <div class="fs-3 fw-bold text-success">@Model.TeacherMakeupPeriods</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <a asp-controller="MakeupRequests" asp-action="Index" class="text-decoration-none">
+                <div class="card border-0 shadow-sm bg-white p-3 h-100">
+                    <div class="small text-muted">⏳ @Lang.T("Đơn đang chờ duyệt", "Pending Requests")</div>
+                    <div class="fs-3 fw-bold text-warning">@Model.PendingMakeupCount</div>
+                </div>
+            </a>
+        </div>
+    </div>
+}
+
+<div class="row g-3 mb-3">
+    @* PHÂN BỔ CA HỌC SÁNG / CHIỀU / TỐI *@
+    <div class="col-lg-5">
+        <div class="card border-0 shadow-sm bg-white p-3 h-100">
+            <h5 class="fw-bold text-primary mb-3">⏰ @Lang.T("Phân bổ lịch theo buổi (Sáng / Chiều / Tối)", "Session Distribution (AM / PM / Eve)")</h5>
+
+            <div class="mb-3">
+                <div class="d-flex justify-content-between small fw-semibold mb-1">
+                    <span>☀️ @Lang.T("Buổi Sáng (Tiết 1 → 5)", "Morning (P1 → P5)")</span>
+                    <span>@Model.MorningSessions (@pctMorning%)</span>
+                </div>
+                <div class="progress" style="height: 12px;">
+                    <div class="progress-bar bg-warning" style="width: @pctMorning%"></div>
+                </div>
+            </div>
+
+            <div class="mb-3">
+                <div class="d-flex justify-content-between small fw-semibold mb-1">
+                    <span>🌤️ @Lang.T("Buổi Chiều (Tiết 6 → 10)", "Afternoon (P6 → P10)")</span>
+                    <span>@Model.AfternoonSessions (@pctAfternoon%)</span>
+                </div>
+                <div class="progress" style="height: 12px;">
+                    <div class="progress-bar bg-info" style="width: @pctAfternoon%"></div>
+                </div>
+            </div>
+
+            <div class="mb-3">
+                <div class="d-flex justify-content-between small fw-semibold mb-1">
+                    <span>🌙 @Lang.T("Buổi Tối (Tiết 11 → 13)", "Evening (P11 → P13)")</span>
+                    <span>@Model.EveningSessions (@pctEvening%)</span>
+                </div>
+                <div class="progress" style="height: 12px;">
+                    <div class="progress-bar bg-dark" style="width: @pctEvening%"></div>
+                </div>
+            </div>
+
+            <hr />
+            <div class="small text-muted d-flex flex-wrap gap-3">
+                <span>🔄 @Lang.T("Đổi lịch:", "Reschedule:") <strong>@Model.RescheduleCount</strong></span>
+                <span>🗑️ @Lang.T("Xóa buổi:", "Cancel:") <strong>@Model.CancelCount</strong></span>
+                <span>➕ @Lang.T("Dạy bù:", "Makeup:") <strong>@Model.MakeupOnlyCount</strong></span>
+                <span>✅ @Lang.T("Đã duyệt:", "Approved:") <strong>@Model.ApprovedRequestCount</strong></span>
+            </div>
+        </div>
+    </div>
+
+    @if (Model.IsAdmin)
+    {
+        @* TOP PHÒNG HỌC SỬ DỤNG NHIỀU NHẤT *@
+        <div class="col-lg-7">
+            <div class="card border-0 shadow-sm bg-white p-3 h-100">
+                <h5 class="fw-bold text-success mb-3">🚪 @Lang.T("Mức độ sử dụng Phòng học (Top 8)", "Top Utilized Rooms")</h5>
+                @if (!Model.TopRooms.Any())
+                {
+                    <div class="text-muted small py-3">@Lang.T("Chưa có dữ liệu lịch học trong học kỳ này.", "No schedules in this semester yet.")</div>
+                }
+                else
+                {
+                    int maxPeriods = Math.Max(1, Model.TopRooms.Max(r => r.PeriodCount));
+                    @foreach (var r in Model.TopRooms)
+                    {
+                        int barW = (int)Math.Round(100.0 * r.PeriodCount / maxPeriods);
+                        <div class="mb-2">
+                            <div class="d-flex justify-content-between small mb-1">
+                                <span><strong>@r.RoomName</strong> <span class="text-muted">(@Lang.T("SC", "Cap"): @r.Capacity)</span></span>
+                                <span>@r.SessionCount @Lang.T("buổi", "slots") • <strong>@r.PeriodCount @Lang.T("tiết", "periods")</strong></span>
+                            </div>
+                            <div class="progress" style="height: 8px;">
+                                <div class="progress-bar bg-success" style="width: @barW%"></div>
+                            </div>
+                        </div>
+                    }
+                }
+            </div>
+        </div>
+    }
+    else
+    {
+        @* ĐƠN ĐỔI LỊCH / DẠY BÙ GẦN ĐÂY CỦA GIẢNG VIÊN *@
+        <div class="col-lg-7">
+            <div class="card border-0 shadow-sm bg-white p-3 h-100">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h5 class="fw-bold text-warning mb-0">📝 @Lang.T("Yêu cầu Đổi lịch / Dạy bù gần đây", "Recent Reschedule / Makeup Requests")</h5>
+                    <a asp-controller="MakeupRequests" asp-action="Create" class="btn btn-warning btn-sm fw-semibold">+ @Lang.T("Tạo yêu cầu", "New Request")</a>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th>@Lang.T("Loại", "Type")</th>
+                                <th>@Lang.T("Lớp", "Class")</th>
+                                <th>@Lang.T("Môn học", "Subject")</th>
+                                <th>@Lang.T("Ngày", "Date")</th>
+                                <th>@Lang.T("Trạng thái", "Status")</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @if (!Model.RecentMakeupRequests.Any())
+                            {
+                                <tr><td colspan="5" class="text-center text-muted py-3">@Lang.T("Chưa có yêu cầu nào.", "No requests yet.")</td></tr>
+                            }
+                            @foreach (var m in Model.RecentMakeupRequests)
+                            {
+                                <tr>
+                                    <td>
+                                        @if (m.RequestType == "Reschedule") { <span class="badge bg-primary">🔄 Đổi</span> }
+                                        else if (m.RequestType == "CancelSession") { <span class="badge bg-danger">🗑️ Xóa</span> }
+                                        else { <span class="badge bg-success">➕ Bù</span> }
+                                    </td>
+                                    <td>@m.ClassName</td>
+                                    <td>@m.Subject?.SubjectName</td>
+                                    <td class="text-nowrap">@m.TargetDate.ToString("dd/MM/yyyy")</td>
+                                    <td>
+                                        @if (m.Status == "Approved") { <span class="badge bg-success">✅</span> }
+                                        else if (m.Status == "Pending") { <span class="badge bg-warning text-dark">⏳</span> }
+                                        else { <span class="badge bg-secondary">@m.Status</span> }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@if (!Model.IsAdmin)
+{
+    @* ================= BẢNG TIẾN ĐỘ GIẢNG DẠY CHI TIẾT THEO LỚP - MÔN ================= *@
+    <div class="card border-0 shadow-sm bg-white">
+        <div class="card-header bg-light fw-bold text-primary">
+            📈 @Lang.T("Chi tiết Tiến độ Giảng dạy theo Lớp & Môn học", "Detailed Teaching Progress by Class & Subject")
+        </div>
+        <div class="table-responsive">
+            <table class="table table-bordered table-striped align-middle mb-0">
+                <thead class="table-dark">
+                    <tr>
+                        <th>@Lang.T("Lớp học", "Class")</th>
+                        <th>@Lang.T("Môn học", "Subject")</th>
+                        <th class="text-center">@Lang.T("Tiết kế hoạch (ước tính)", "Planned Periods")</th>
+                        <th class="text-center">@Lang.T("Tiết nghỉ / dời", "Cancelled")</th>
+                        <th class="text-center">@Lang.T("Tiết dạy bù", "Makeup")</th>
+                        <th class="text-center">@Lang.T("Trạng thái tiến độ", "Progress Status")</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (!Model.TeachingProgress.Any())
+                    {
+                        <tr>
+                            <td colspan="6" class="text-center text-muted py-4">@Lang.T("Chưa có dữ liệu lịch dạy trong học kỳ này.", "No teaching data for this semester.")</td>
+                        </tr>
+                    }
+                    @foreach (var row in Model.TeachingProgress)
+                    {
+                        <tr>
+                            <td><span class="badge bg-primary">@row.ClassName</span></td>
+                            <td>
+                                <strong>@row.SubjectName</strong>
+                                @if (!string.IsNullOrWhiteSpace(row.SubjectCode))
+                                {
+                                    <span class="text-muted small">(@row.SubjectCode)</span>
+                                }
+                            </td>
+                            <td class="text-center fw-bold">@row.EstimatedTotalPeriods</td>
+                            <td class="text-center text-danger fw-semibold">@row.CancelledPeriods</td>
+                            <td class="text-center text-success fw-semibold">@row.MakeupPeriods</td>
+                            <td class="text-center">
+                                @if (row.NetDelta < 0)
+                                {
+                                    <span class="badge bg-danger">⚠️ @Lang.T($"Còn thiếu {-row.NetDelta} tiết bù", $"Short by {-row.NetDelta} period(s)")</span>
+                                }
+                                else if (row.NetDelta > 0)
+                                {
+                                    <span class="badge bg-info text-dark">➕ @Lang.T($"Dạy tăng cường +{row.NetDelta} tiết", $"+{row.NetDelta} extra period(s)")</span>
+                                }
+                                else
+                                {
+                                    <span class="badge bg-success">✅ @Lang.T("Đủ tiến độ", "On Track")</span>
+                                }
+                                @if (row.PendingRequests > 0)
+                                {
+                                    <span class="badge bg-warning text-dark ms-1">⏳ @row.PendingRequests</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+else
+{
+    @* ================= BẢNG TỔNG HỢP KHỐI LƯỢNG GIẢNG DẠY CHO ADMIN ================= *@
+    <div class="card border-0 shadow-sm bg-white">
+        <div class="card-header bg-light d-flex justify-content-between align-items-center">
+            <span class="fw-bold text-primary">👨‍🏫 @Lang.T("Thống kê Khối lượng & Tiến độ theo Giảng viên", "Lecturer Workload & Progress Summary")</span>
+            <a asp-controller="AuditLogs" asp-action="Index" class="btn btn-outline-dark btn-sm">🛡️ @Lang.T("Xem Nhật ký hệ thống", "View Audit Logs")</a>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-bordered table-striped align-middle mb-0">
+                <thead class="table-dark">
+                    <tr>
+                        <th>@Lang.T("Giảng viên", "Lecturer")</th>
+                        <th>@Lang.T("Khoa / Viện", "Department")</th>
+                        <th class="text-center">@Lang.T("Nhóm lịch", "Slots")</th>
+                        <th class="text-center">@Lang.T("Tổng tiết (ước tính)", "Est. Periods")</th>
+                        <th class="text-center">@Lang.T("Tiết nghỉ / dời", "Cancelled")</th>
+                        <th class="text-center">@Lang.T("Tiết dạy bù", "Makeup")</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (!Model.LecturerLoads.Any())
+                    {
+                        <tr>
+                            <td colspan="6" class="text-center text-muted py-4">@Lang.T("Chưa có dữ liệu thống kê.", "No statistics yet.")</td>
+                        </tr>
+                    }
+                    @foreach (var gv in Model.LecturerLoads)
+                    {
+                        <tr>
+                            <td class="fw-bold">@gv.TeacherName</td>
+                            <td class="small text-muted">@gv.Department</td>
+                            <td class="text-center">@gv.SessionSlots</td>
+                            <td class="text-center fw-bold text-primary">@gv.TotalPeriods</td>
+                            <td class="text-center text-danger">@gv.CancelledPeriods</td>
+                            <td class="text-center text-success">@gv.MakeupPeriods</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}

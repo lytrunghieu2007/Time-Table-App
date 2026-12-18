@@ -2,6 +2,8 @@
 
 @{
     ViewData["Title"] = Lang.T($"Quản lý lớp {Model.ClassCode}", $"Manage Class {Model.ClassCode}");
+    var approvedStudents = Model.Students.Where(s => s.ApprovalStatus == "Approved").ToList();
+    var currentUrl = Context.Request.Path + Context.Request.QueryString;
 }
 
 <div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
@@ -55,7 +57,7 @@
                         <label class="form-label fw-bold">⭐ @Lang.T("Lớp trưởng (Class Monitor)", "Class Monitor")</label>
                         <select name="monitorUserId" class="form-select">
                             <option value="">@Lang.T("-- Chọn sinh viên làm Lớp trưởng --", "-- Select Monitor --")</option>
-                            @foreach (var st in Model.Students)
+                            @foreach (var st in approvedStudents)
                             {
                                 <option value="@st.Id" selected="@(Model.MonitorUserId == st.Id)">
                                     @(st.FullName ?? st.Username) (@st.Username)
@@ -68,7 +70,7 @@
                         <label class="form-label fw-bold">🚩 @Lang.T("Bí thư chi đoàn (Secretary)", "Class Secretary")</label>
                         <select name="secretaryUserId" class="form-select">
                             <option value="">@Lang.T("-- Chọn sinh viên làm Bí thư --", "-- Select Secretary --")</option>
-                            @foreach (var st in Model.Students)
+                            @foreach (var st in approvedStudents)
                             {
                                 <option value="@st.Id" selected="@(Model.SecretaryUserId == st.Id)">
                                     @(st.FullName ?? st.Username) (@st.Username)
@@ -97,26 +99,40 @@
                 <table class="table table-hover align-middle mb-0">
                     <thead class="table-light">
                         <tr>
-                            <th>@Lang.T("Họ và tên", "Full Name")</th>
+                            <th style="width: 48px;">#</th>
+                            <th>@Lang.T("Họ và tên (A → Z)", "Full Name (A → Z)")</th>
                             <th>@Lang.T("Mã SV / TK", "Username")</th>
                             <th>@Lang.T("Ngày sinh", "DOB")</th>
                             <th>Email</th>
                             <th>@Lang.T("Chức vụ", "Position")</th>
+                            <th class="text-center" style="width: 140px;">@Lang.T("Hồ sơ", "Profile")</th>
                         </tr>
                     </thead>
                     <tbody>
                         @if (!Model.Students.Any())
                         {
                             <tr>
-                                <td colspan="5" class="text-center text-muted py-4">
+                                <td colspan="7" class="text-center text-muted py-4">
                                     @Lang.T("Chưa có sinh viên nào đăng ký vào lớp này.", "No students registered in this class yet.")
                                 </td>
                             </tr>
                         }
+                        @{ int stt = 1; }
                         @foreach (var st in Model.Students)
                         {
                             <tr>
-                                <td><strong>@(st.FullName ?? st.Username)</strong></td>
+                                <td class="text-muted small">@(stt++)</td>
+                                <td>
+                                    <strong>@(st.FullName ?? st.Username)</strong>
+                                    @if (st.ApprovalStatus == "Pending")
+                                    {
+                                        <div><span class="badge bg-warning text-dark">⏳ @Lang.T("Chờ duyệt", "Pending")</span></div>
+                                    }
+                                    else if (st.ApprovalStatus == "Rejected")
+                                    {
+                                        <div><span class="badge bg-danger">❌ @Lang.T("Từ chối", "Rejected")</span></div>
+                                    }
+                                </td>
                                 <td>@st.Username</td>
                                 <td>@(st.DateOfBirth?.ToString("dd/MM/yyyy") ?? "-")</td>
                                 <td class="small">@(st.SchoolEmail ?? "-")</td>
@@ -133,6 +149,20 @@
                                     {
                                         <span class="text-muted small">@Lang.T("Sinh viên", "Student")</span>
                                     }
+                                </td>
+                                <td class="text-center text-nowrap">
+                                    <div class="d-flex justify-content-center gap-1">
+                                        @if (st.ApprovalStatus != "Approved")
+                                        {
+                                            <form asp-action="ApproveStudent" method="post" class="d-inline">
+                                                <input type="hidden" name="userId" value="@st.Id" />
+                                                <input type="hidden" name="returnUrl" value="@currentUrl" />
+                                                <button type="submit" class="btn btn-success btn-sm py-0 px-1" title="@Lang.T("Duyệt vào lớp", "Approve")">✅</button>
+                                            </form>
+                                        }
+                                        <a asp-action="EditStudentProfile" asp-route-userId="@st.Id" asp-route-returnUrl="@currentUrl"
+                                           class="btn btn-outline-warning btn-sm py-0 px-2">✏️ @Lang.T("Sửa", "Edit")</a>
+                                    </div>
                                 </td>
                             </tr>
                         }

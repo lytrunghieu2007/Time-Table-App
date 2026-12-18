@@ -36,38 +36,18 @@
             </div>
         }
 
-        @* KHUNG AI ĐỌC ẢNH CHỤP TIN NHẮN HOẠT ĐỘNG (ZALO / MESSENGER / CTRL+V) *@
-        <div class="card border-info shadow-sm mb-3 bg-white" id="aiActDropZone">
-            <div class="card-header bg-info-subtle text-dark fw-bold d-flex flex-wrap justify-content-between align-items-center gap-2">
-                <span>📷 @Lang.T("AI Đọc ảnh chụp tin nhắn / Thông báo hoạt động (hỗ trợ Ctrl+V & dán chữ)", "AI Read Activity Message Screenshot (Ctrl+V & text supported)")</span>
-                <span class="badge bg-success">@Lang.T("Tự điền tên, giờ, địa điểm & gợi ý thành phần", "Auto-fill form & scope")</span>
-            </div>
-            <div class="card-body">
-                <div class="row g-3 align-items-end">
-                    <div class="col-md-5">
-                        <label class="form-label small fw-bold mb-1">📎 @Lang.T("Ảnh tin nhắn / file thông báo", "Screenshot or document")</label>
-                        <input type="file" id="aiActFile" accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt" class="form-control form-control-sm" />
-                        <div id="aiActPasteInfo" class="form-text text-primary fw-semibold d-none"></div>
-                    </div>
-                    <div class="col-md-5">
-                        <label class="form-label small fw-bold mb-1">💬 @Lang.T("Hoặc dán tin nhắn / Ctrl+V dán ảnh", "Or paste text / Ctrl+V image")</label>
-                        <textarea id="aiActText" rows="1" class="form-control form-control-sm" style="min-height: 33px;"
-                                  placeholder="@Lang.T("VD: Họp triển khai hoạt động 19h00 ngày 16/12 tại Hội trường đa năng...", "Paste activity text or Ctrl+V screenshot...")"></textarea>
-                    </div>
-                    <div class="col-md-2">
-                        <button type="button" id="btnAiActExtract" class="btn btn-primary btn-sm w-100 fw-semibold" style="height: 33px;" onclick="runAiActExtract()">
-                            ✨ @Lang.T("AI Đọc", "AI Read")
-                        </button>
-                    </div>
-                </div>
-                <div id="aiActStatus" class="mt-2 small d-none"></div>
-            </div>
-        </div>
-
-        @* Component Blazor Interactive Server tra cứu nhanh phòng học trống *@
+        @* Component Blazor Interactive Server tra cứu nhanh phòng học trống — bấm chọn phòng tự điền vào form *@
         <component type="typeof(TimeTableApp.Components.FreeRoomFinder)"
                    render-mode="ServerPrerendered"
-                   param-IsEnglish="@Lang.IsEnglish" />
+                   param-IsEnglish="@Lang.IsEnglish"
+                   param-TargetRoomSelectId="@("actRoomId")"
+                   param-TargetDateInputId="@("actDate")"
+                   param-TargetStartSelectId="@("actStart")"
+                   param-TargetEndSelectId="@("actEnd")"
+                   param-TargetCustomLocInputId="@("actCustomLoc")"
+                   param-DefaultStartPeriod="4"
+                   param-DefaultEndPeriod="5"
+                   param-DefaultDateOffsetDays="1" />
 
         <form asp-action="Create" method="post" id="activityForm" class="card shadow-sm border-0 p-4 bg-white">
             <input type="hidden" asp-for="ClassId" value="@(leaderClass?.ClassId ?? Model.ClassId)" />
@@ -216,8 +196,6 @@
 
 @section Scripts {
     <script>
-        let pastedActBlob = null;
-
         function setActRange(s, e) {
             document.getElementById('actStart').value = s;
             document.getElementById('actEnd').value = e;
@@ -248,91 +226,6 @@
             const cnt = document.querySelectorAll('.st-part-cb:checked').length;
             const badge = document.getElementById('selectedStudentCounter');
             if (badge) badge.textContent = cnt + ' ' + @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Lang.T("đã chọn", "selected")));
-        }
-
-        document.getElementById('aiActDropZone')?.addEventListener('paste', function (e) {
-            const items = e.clipboardData?.items || [];
-            for (const item of items) {
-                if (item.type && item.type.startsWith('image/')) {
-                    pastedActBlob = item.getAsFile();
-                    const info = document.getElementById('aiActPasteInfo');
-                    if (info) {
-                        info.textContent = '📋 Đã nhận ảnh từ Clipboard (Ctrl+V) — bấm "AI Đọc" ngay!';
-                        info.classList.remove('d-none');
-                    }
-                    break;
-                }
-            }
-        });
-
-        async function runAiActExtract() {
-            const statusEl = document.getElementById('aiActStatus');
-            const btn = document.getElementById('btnAiActExtract');
-            const fileInput = document.getElementById('aiActFile');
-            const textInput = document.getElementById('aiActText');
-            const token = document.querySelector('#activityForm input[name="__RequestVerificationToken"]')?.value || '';
-
-            const fd = new FormData();
-            fd.append('__RequestVerificationToken', token);
-            fd.append('classId', '@(leaderClass?.ClassId ?? Model.ClassId)');
-            if (fileInput?.files?.length > 0) {
-                fd.append('mediaFile', fileInput.files[0]);
-            } else if (pastedActBlob) {
-                fd.append('mediaFile', pastedActBlob, 'pasted.png');
-            }
-            fd.append('messageText', textInput?.value || '');
-
-            btn.disabled = true;
-            statusEl.className = 'mt-2 alert alert-info py-2 small';
-            statusEl.textContent = '⏳ Đang phân tích ảnh/tin nhắn hoạt động...';
-            statusEl.classList.remove('d-none');
-
-            try {
-                const resp = await fetch('@Url.Action("ExtractFromMedia", "ClassActivities")', { method: 'POST', body: fd });
-                const data = await resp.json();
-
-                if (!data.success) {
-                    statusEl.className = 'mt-2 alert alert-warning py-2 small';
-                    statusEl.textContent = '⚠️ ' + (data.errorMessage || 'Không trích xuất được thông tin hoạt động.');
-                    return;
-                }
-
-                if (data.activityType) document.getElementById('actType').value = data.activityType;
-                if (data.title) document.getElementById('actTitle').value = data.title;
-                if (data.targetDate) document.getElementById('actDate').value = data.targetDate;
-                if (data.startPeriod) document.getElementById('actStart').value = data.startPeriod;
-                if (data.endPeriod) document.getElementById('actEnd').value = data.endPeriod;
-
-                if (data.roomId) {
-                    document.getElementById('actRoomId').value = data.roomId;
-                    document.getElementById('actCustomLoc').value = '';
-                } else {
-                    document.getElementById('actRoomId').value = '';
-                    document.getElementById('actCustomLoc').value = data.customLocation || '';
-                }
-
-                if (data.participantNote) document.getElementById('actParticipantNote').value = data.participantNote;
-                if (data.description) document.getElementById('actDesc').value = data.description;
-
-                if (data.participantScope === 'Selected') {
-                    document.getElementById('scopeSelected').checked = true;
-                } else {
-                    document.getElementById('scopeAll').checked = true;
-                }
-                toggleParticipantPicker();
-
-                let msg = data.message;
-                if (data.participantScope === 'Selected') {
-                    msg += ' 🎯 AI nhận thấy đây là hoạt động chỉ định thành phần — hãy tick chọn các bạn tham gia bên dưới!';
-                }
-                statusEl.className = 'mt-2 alert alert-success py-2 small fw-semibold';
-                statusEl.textContent = msg;
-            } catch (err) {
-                statusEl.className = 'mt-2 alert alert-danger py-2 small';
-                statusEl.textContent = '❌ Lỗi khi gọi AI: ' + err.message;
-            } finally {
-                btn.disabled = false;
-            }
         }
 
         updateSelectedCounter();

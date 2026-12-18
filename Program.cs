@@ -27,10 +27,13 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
 
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddHttpClient();
+builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<AiUsageGuardService>();
 builder.Services.AddScoped<LanguageService>();
 builder.Services.AddScoped<AiExcelImportService>();
 builder.Services.AddScoped<AiStudentImportService>();
 builder.Services.AddScoped<AiMediaExtractService>();
+builder.Services.AddScoped<AuditLogService>();
 builder.Services.AddSingleton<TomorrowScheduleService>();
 builder.Services.AddHostedService<TomorrowReminderBackgroundService>();
 builder.Services.AddControllersWithViews();
@@ -156,6 +159,29 @@ if (!EF.IsDesignTime)
             }
             if (updatedAny)
             {
+                db.SaveChanges();
+            }
+        }
+
+        // Khởi tạo Học kỳ mặc định nếu bảng Semesters đang trống và gắn cho các lịch học cũ chưa có SemesterId
+        if (!db.Semesters.Any())
+        {
+            var defaultSem = new Semester
+            {
+                Code = "HK1-2026-2027",
+                Name = "Học kỳ 1 (2026 - 2027)",
+                AcademicYear = "2026-2027",
+                StartDate = new DateTime(2026, 8, 15),
+                EndDate = new DateTime(2027, 1, 31),
+                IsActive = true
+            };
+            db.Semesters.Add(defaultSem);
+            db.SaveChanges();
+
+            var unlinkedSchedules = db.Schedules.Where(s => s.SemesterId == null).ToList();
+            if (unlinkedSchedules.Any())
+            {
+                foreach (var sc in unlinkedSchedules) sc.SemesterId = defaultSem.SemesterId;
                 db.SaveChanges();
             }
         }

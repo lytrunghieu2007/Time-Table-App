@@ -1,0 +1,162 @@
+@model TimetableApp.Models.ClassActivityRequest
+
+@{
+    ViewData["Title"] = Lang.T("Điểm danh Hoạt động lớp", "Class Activity Attendance");
+    var students = ViewBag.Students as List<TimetableApp.Models.User> ?? new List<TimetableApp.Models.User>();
+    var attendanceMap = ViewBag.AttendanceMap as Dictionary<int, TimetableApp.Models.ActivityAttendance>
+        ?? new Dictionary<int, TimetableApp.Models.ActivityAttendance>();
+
+    int presentCount = attendanceMap.Values.Count(a => a.Status == "Present");
+    int absentCount = attendanceMap.Values.Count(a => a.Status == "Absent");
+    int excusedCount = attendanceMap.Values.Count(a => a.Status == "Excused");
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
+    <div>
+        <h2 class="text-success fw-bold mb-0">📋 @Lang.T("Điểm danh Hoạt động lớp", "Activity Attendance")</h2>
+        <div class="small text-muted">
+            <strong>@Model.Title</strong> (@Model.ActivityType) •
+            <span class="badge bg-primary">@Model.SchoolClass?.ClassCode</span> •
+            @Model.TargetDate.ToString("dd/MM/yyyy") (@Lang.T("Tiết", "P") @Model.StartPeriod→@Model.EndPeriod) •
+            📍 @Model.DisplayLocation
+        </div>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <a asp-action="ExportAttendanceExcel" asp-route-id="@Model.Id" class="btn btn-outline-success btn-sm fw-semibold">
+            📥 @Lang.T("Xuất Excel minh chứng ĐRL", "Export Excel Report")
+        </a>
+        <a asp-action="Index" class="btn btn-outline-secondary btn-sm">@Lang.T("← Quay lại", "← Back")</a>
+    </div>
+</div>
+
+@if (TempData["Success"] != null)
+{
+    <div class="alert alert-success alert-dismissible fade show">
+        @TempData["Success"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+}
+
+<div class="row g-2 mb-3">
+    <div class="col-6 col-md-3">
+        <div class="card border-0 shadow-sm bg-white p-2 text-center">
+            <div class="small text-muted">@Lang.T("Tổng danh sách", "Total Roster")</div>
+            <div class="fs-4 fw-bold text-primary">@students.Count</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card border-0 shadow-sm bg-white p-2 text-center">
+            <div class="small text-muted">@Lang.T("Có mặt", "Present")</div>
+            <div class="fs-4 fw-bold text-success" id="cntPresent">@presentCount</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card border-0 shadow-sm bg-white p-2 text-center">
+            <div class="small text-muted">@Lang.T("Vắng", "Absent")</div>
+            <div class="fs-4 fw-bold text-danger" id="cntAbsent">@absentCount</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card border-0 shadow-sm bg-white p-2 text-center">
+            <div class="small text-muted">@Lang.T("Có phép", "Excused")</div>
+            <div class="fs-4 fw-bold text-warning" id="cntExcused">@excusedCount</div>
+        </div>
+    </div>
+</div>
+
+<form asp-action="SaveAttendance" method="post" class="card border-0 shadow-sm bg-white">
+    <input type="hidden" name="id" value="@Model.Id" />
+    <div class="card-header bg-light d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <input type="text" id="attSearch" class="form-control form-control-sm" style="max-width: 280px;"
+               placeholder="🔍 @Lang.T("Tìm nhanh tên hoặc mã SV...", "Search student name/ID...")"
+               oninput="filterAttRows()" />
+        <div class="d-flex gap-2">
+            <button type="button" class="btn btn-outline-success btn-sm" onclick="markAllStatus('Present')">
+                ✅ @Lang.T("Đánh dấu tất cả Có mặt", "Mark All Present")
+            </button>
+            <button type="submit" class="btn btn-success btn-sm fw-semibold px-3">
+                💾 @Lang.T("Lưu điểm danh", "Save Attendance")
+            </button>
+        </div>
+    </div>
+
+    <div class="table-responsive">
+        <table class="table table-bordered table-hover align-middle mb-0">
+            <thead class="table-dark">
+                <tr>
+                    <th class="text-center" style="width: 55px;">STT</th>
+                    <th>@Lang.T("Mã SV / Tài khoản", "Student ID")</th>
+                    <th>@Lang.T("Họ và tên (A → Z)", "Full Name (A → Z)")</th>
+                    <th style="width: 190px;">@Lang.T("Trạng thái", "Status")</th>
+                    <th>@Lang.T("Ghi chú (lý do vắng / khen thưởng)", "Note")</th>
+                </tr>
+            </thead>
+            <tbody>
+                @if (!students.Any())
+                {
+                    <tr>
+                        <td colspan="5" class="text-center text-muted py-4">
+                            @Lang.T("Chưa có sinh viên nào trong danh sách tham gia hoạt động này.", "No students found for this activity.")
+                        </td>
+                    </tr>
+                }
+                else
+                {
+                    int stt = 1;
+                    foreach (var st in students)
+                    {
+                        attendanceMap.TryGetValue(st.Id, out var rec);
+                        var currentStatus = rec?.Status ?? "Present";
+                        <tr class="att-row" data-search="@($"{st.FullName} {st.Username}".ToLowerInvariant())">
+                            <td class="text-center text-muted fw-semibold">@(stt++)</td>
+                            <td class="text-nowrap">
+                                <input type="hidden" name="studentIds" value="@st.Id" />
+                                <span class="badge bg-secondary">@st.Username</span>
+                            </td>
+                            <td class="fw-semibold">@(string.IsNullOrWhiteSpace(st.FullName) ? st.Username : st.FullName)</td>
+                            <td>
+                                <select name="statuses" class="form-select form-select-sm att-status-sel" onchange="recalcAttCounts()">
+                                    <option value="Present" selected="@(currentStatus == "Present")">✅ @Lang.T("Có mặt", "Present")</option>
+                                    <option value="Absent" selected="@(currentStatus == "Absent")">❌ @Lang.T("Vắng", "Absent")</option>
+                                    <option value="Excused" selected="@(currentStatus == "Excused")">📝 @Lang.T("Có phép", "Excused")</option>
+                                </select>
+                            </td>
+                            <td>
+                                <input type="text" name="notes" value="@(rec?.Note ?? "")" class="form-control form-control-sm"
+                                       placeholder="@Lang.T("Ghi chú...", "Optional note...")" />
+                            </td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    </div>
+</form>
+
+@section Scripts {
+    <script>
+        function markAllStatus(val) {
+            document.querySelectorAll('.att-status-sel').forEach(sel => sel.value = val);
+            recalcAttCounts();
+        }
+        function recalcAttCounts() {
+            let p = 0, a = 0, e = 0;
+            document.querySelectorAll('.att-status-sel').forEach(sel => {
+                if (sel.value === 'Present') p++;
+                else if (sel.value === 'Absent') a++;
+                else e++;
+            });
+            document.getElementById('cntPresent').textContent = p;
+            document.getElementById('cntAbsent').textContent = a;
+            document.getElementById('cntExcused').textContent = e;
+        }
+        function filterAttRows() {
+            const q = (document.getElementById('attSearch')?.value || '').trim().toLowerCase();
+            document.querySelectorAll('.att-row').forEach(tr => {
+                const s = tr.getAttribute('data-search') || '';
+                tr.style.display = (!q || s.includes(q)) ? '' : 'none';
+            });
+        }
+        recalcAttCounts();
+    </script>
+}

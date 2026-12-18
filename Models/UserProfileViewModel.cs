@@ -52,5 +52,11 @@ namespace TimetableApp.Models
         public int TotalPendingMakeup { get; set; }
         public int TotalPendingActivities { get; set; }
         public int TotalPendingPasswordResets { get; set; }
+
+        // Thống kê & Hạn mức AI (Cache SHA-256 + Quota/ngày)
+        public int AiDailyLimit { get; set; }
+        public int AiUsedToday { get; set; }
+        public int AiTodayGlobalCalls { get; set; }
+        public long AiTotalCacheHits { get; set; }
     }
 }

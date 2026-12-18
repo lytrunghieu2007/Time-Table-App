@@ -53,16 +53,18 @@ namespace TimetableApp.Services
     {
         private readonly IConfiguration _config;
         private readonly IHttpClientFactory _httpClientFactory;
+        private readonly AiUsageGuardService _guard;
 
         static AiStudentImportService()
         {
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         }
 
-        public AiStudentImportService(IConfiguration config, IHttpClientFactory httpClientFactory)
+        public AiStudentImportService(IConfiguration config, IHttpClientFactory httpClientFactory, AiUsageGuardService guard)
         {
             _config = config;
             _httpClientFactory = httpClientFactory;
+            _guard = guard;
         }
 
         public byte[] BuildSampleStudentExcel()
@@ -149,8 +151,19 @@ namespace TimetableApp.Services
             List<string> existingClasses,
             string? fallbackClassName = null,
             string? emailDomain = "ms.ictu.edu.vn",
-            string? overrideApiKey = null)
+            string? overrideApiKey = null,
+            int userId = 0,
+            string? userRole = "Admin")
         {
+            // Kiểm tra Cache SHA-256 trước (0 token nếu đọc lại cùng file!)
+            var ctxSig = $"{fallbackClassName ?? ""}|{emailDomain ?? ""}";
+            var (cacheKey, shortHash) = _guard.ComputeSha256Key("excel_student", fileBytes, null, ctxSig);
+            if (_guard.TryGetCached<AiStudentImportResult>(cacheKey, out var cached) && cached != null)
+            {
+                cached.ParserInfo = $"⚡ Trúng Cache SHA-256 ({shortHash}) — 0 token! Đã tải ngay {cached.Rows.Count} sinh viên từ '{fileName}'.";
+                return cached;
+            }
+
             List<(string SheetName, List<List<string>> Rows)> sheets;
             try
             {
@@ -179,24 +192,40 @@ namespace TimetableApp.Services
             string? aiErrorNote = null;
             if (!string.IsNullOrWhiteSpace(apiKey))
             {
-                try
+                var (allowed, quota) = await _guard.TryReserveDailyQuotaAsync(userId, userRole);
+                if (!allowed)
                 {
-                    var (usedModel, aiRows) = await ParseWithGeminiAsync(sheets, existingClasses, fallbackClassName, apiKey);
-                    if (aiRows.Any())
-                    {
-                        FinalizeParsedRows(aiRows, existingClasses, fallbackClassName, emailDomain);
-                        return new AiStudentImportResult
-                        {
-                            UsedAiModel = true,
-                            DetectedSheetCount = sheets.Count,
-                            ParserInfo = $"✨ AI Gemini ({usedModel}) đã nhận diện {aiRows.Count} sinh viên từ {sheets.Count} sheet của file '{fileName}'.",
-                            Rows = aiRows
-                        };
-                    }
+                    aiErrorNote = $"Đã hết hạn mức AI hôm nay ({quota.UsedToday}/{quota.DailyLimit} lượt), đã tự chuyển sang bộ đọc nội bộ (0 token).";
                 }
-                catch (Exception ex)
+                else
                 {
-                    aiErrorNote = $"Không gọi được Gemini API ({ex.Message}), đã tự động chuyển sang bộ đọc nội bộ.";
+                    bool aiOk = false;
+                    try
+                    {
+                        var (usedModel, aiRows) = await ParseWithGeminiAsync(sheets, existingClasses, fallbackClassName, apiKey);
+                        if (aiRows.Any())
+                        {
+                            aiOk = true;
+                            FinalizeParsedRows(aiRows, existingClasses, fallbackClassName, emailDomain);
+                            var aiRes = new AiStudentImportResult
+                            {
+                                UsedAiModel = true,
+                                DetectedSheetCount = sheets.Count,
+                                ParserInfo = $"✨ AI Gemini ({usedModel}) đã nhận diện {aiRows.Count} sinh viên từ {sheets.Count} sheet (đã lưu Cache SHA-256: {shortHash}).",
+                                Rows = aiRows
+                            };
+                            _guard.StoreCached(cacheKey, aiRes);
+                            return aiRes;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        aiErrorNote = $"Không gọi được Gemini API ({ex.Message}), đã tự động chuyển sang bộ đọc nội bộ.";
+                    }
+                    finally
+                    {
+                        if (!aiOk) await _guard.RefundDailyQuotaAsync(userId);
+                    }
                 }
             }
 
@@ -209,13 +238,15 @@ namespace TimetableApp.Services
 
             FinalizeParsedRows(localRows, existingClasses, fallbackClassName, emailDomain);
 
-            return new AiStudentImportResult
+            var localRes = new AiStudentImportResult
             {
                 UsedAiModel = false,
                 DetectedSheetCount = sheets.Count,
-                ParserInfo = aiErrorNote ?? $"✅ Bộ đọc thông minh nội bộ (Localhost, không cần API Key) đã nhận diện {localRows.Count} sinh viên từ {sheets.Count} sheet của file '{fileName}' (tự ghép cột Họ đệm + Tên nếu bị tách cột).",
+                ParserInfo = aiErrorNote ?? $"✅ Bộ đọc thông minh nội bộ (0 token, Cache SHA-256: {shortHash}) đã nhận diện {localRows.Count} sinh viên từ {sheets.Count} sheet của file '{fileName}' (tự ghép cột Họ đệm + Tên).",
                 Rows = localRows
             };
+            if (localRows.Any()) _guard.StoreCached(cacheKey, localRes);
+            return localRes;
         }
 
         private static void FinalizeParsedRows(

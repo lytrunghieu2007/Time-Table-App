@@ -1,20 +1,20 @@
 @model IEnumerable<TimetableApp.Models.MakeupRequest>
 
 @{
-    ViewData["Title"] = Lang.T("Quản lý Lịch Dạy Bù", "Makeup Class Requests");
+    ViewData["Title"] = Lang.T("Quản lý Đổi lịch & Dạy bù", "Reschedule & Makeup Requests");
     bool isAdmin = User.IsInRole("Admin");
 }
 
 <div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
     <div>
-        <h2 class="text-primary mb-0">📝 @Lang.T(isAdmin ? "Phê duyệt Lịch Dạy Bù" : "Đăng ký & Lịch sử Dạy Bù", isAdmin ? "Makeup Class Approvals" : "My Makeup Requests")</h2>
+        <h2 class="text-primary mb-0">🔄 @Lang.T(isAdmin ? "Phê duyệt Đổi lịch, Xóa buổi & Dạy bù" : "Đăng ký & Lịch sử Đổi lịch / Dạy bù", isAdmin ? "Reschedule & Makeup Approvals" : "My Reschedule & Makeup Requests")</h2>
         <div class="small text-muted">
-            @Lang.T("Hệ thống tự động xếp thứ tự theo thời gian gửi trước (FCFS) và giữ chỗ trong thời gian chờ Admin duyệt.", "First-come-first-served (FCFS) reservation locks pending slots while awaiting Admin approval.")
+            @Lang.T("Hỗ trợ Đổi/Di chuyển buổi học (tự xóa/tách lịch cũ khi duyệt), Xóa buổi học và Dạy bù bổ sung với cơ chế giữ chỗ FCFS.", "Supports Reschedule (auto-removes/splits old slot on approval), Cancel Session, and Makeup Only with FCFS slot locking.")
         </div>
     </div>
     @if (!isAdmin)
     {
-        <a asp-action="Create" class="btn btn-warning fw-semibold">@Lang.T("+ Đăng ký dạy bù mới", "+ New Makeup Request")</a>
+        <a asp-action="Create" class="btn btn-warning fw-semibold">@Lang.T("+ Đăng ký đổi lịch / dạy bù", "+ New Request")</a>
     }
 </div>
 
@@ -33,15 +33,15 @@
     </div>
 }
 
-<div class="table-responsive">
-    <table class="table table-bordered table-striped align-middle bg-white">
+<div class="table-responsive shadow-sm rounded bg-white">
+    <table class="table table-bordered table-striped align-middle mb-0">
         <thead class="table-dark">
             <tr>
-                <th>@Lang.T("Thời gian gửi (FCFS)", "Submitted At")</th>
+                <th>@Lang.T("Thời gian gửi", "Submitted")</th>
+                <th>@Lang.T("Loại", "Type")</th>
                 <th>@Lang.T("Giảng viên", "Lecturer")</th>
                 <th>@Lang.T("Lớp & Môn học", "Class & Subject")</th>
-                <th>@Lang.T("Ngày & Tiết dạy bù", "Target Date & Periods")</th>
-                <th>@Lang.T("Phòng", "Room")</th>
+                <th>@Lang.T("Chi tiết Lịch cũ → Lịch mới", "Old → New Schedule")</th>
                 <th>@Lang.T("Trạng thái", "Status")</th>
                 <th style="width: 220px;">@Lang.T("Hành động", "Actions")</th>
             </tr>
@@ -51,14 +51,28 @@
             {
                 <tr>
                     <td colspan="7" class="text-center text-muted py-4">
-                        @Lang.T("Chưa có yêu cầu dạy bù nào.", "No makeup class requests yet.")
+                        @Lang.T("Chưa có yêu cầu đổi lịch / dạy bù nào.", "No reschedule or makeup requests yet.")
                     </td>
                 </tr>
             }
             @foreach (var item in Model)
             {
                 <tr>
-                    <td class="small">@item.CreatedAt.ToString("dd/MM/yyyy HH:mm:ss")</td>
+                    <td class="small text-nowrap">@item.CreatedAt.ToString("dd/MM/yyyy HH:mm")</td>
+                    <td class="text-nowrap">
+                        @if (item.RequestType == "Reschedule")
+                        {
+                            <span class="badge bg-primary">🔄 @Lang.T("Đổi lịch", "Reschedule")</span>
+                        }
+                        else if (item.RequestType == "CancelSession")
+                        {
+                            <span class="badge bg-danger">🗑️ @Lang.T("Xóa buổi", "Cancel")</span>
+                        }
+                        else
+                        {
+                            <span class="badge bg-success">➕ @Lang.T("Dạy bù", "Makeup")</span>
+                        }
+                    </td>
                     <td><strong>@item.Teacher?.FullName</strong></td>
                     <td>
                         <div class="d-flex flex-wrap gap-1 align-items-center">
@@ -77,15 +91,38 @@
                             <div class="small text-muted fst-italic">@item.Reason</div>
                         }
                     </td>
-                    <td>
-                        <strong>@Lang.DayName(item.DayOfWeek), @item.TargetDate.ToString("dd/MM/yyyy")</strong>
-                        <div><span class="badge bg-dark">@Lang.T("Tiết", "P") @item.StartPeriod → @item.EndPeriod</span></div>
+                    <td class="small">
+                        @if ((item.RequestType == "Reschedule" || item.RequestType == "CancelSession") && item.OriginalDate.HasValue)
+                        {
+                            <div class="text-danger mb-1">
+                                🗑️ <span class="text-decoration-line-through fw-semibold">@item.OriginalDate.Value.ToString("dd/MM/yyyy")</span>
+                                @if (item.OriginalStartPeriod.HasValue)
+                                {
+                                    <span class="badge bg-danger-subtle text-danger border border-danger-subtle ms-1">@Lang.T("Tiết", "P") @item.OriginalStartPeriod→@(item.OriginalEndPeriod ?? item.OriginalStartPeriod)</span>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(item.OriginalRoomName))
+                                {
+                                    <span class="badge bg-secondary ms-1">@item.OriginalRoomName</span>
+                                }
+                            </div>
+                        }
+                        @if (item.RequestType != "CancelSession")
+                        {
+                            <div class="text-success">
+                                @(item.RequestType == "Reschedule" ? "➡️ " : "✨ ")
+                                <strong>@Lang.DayName(item.DayOfWeek), @item.TargetDate.ToString("dd/MM/yyyy")</strong>
+                                <span class="badge bg-dark ms-1">@Lang.T("Tiết", "P") @item.StartPeriod→@item.EndPeriod</span>
+                                @if (item.Room != null)
+                                {
+                                    <span class="badge bg-success ms-1">🚪 @item.Room.RoomName</span>
+                                }
+                            </div>
+                        }
                     </td>
-                    <td><span class="badge bg-success">@item.Room?.RoomName</span></td>
-                    <td>
+                    <td class="text-nowrap">
                         @if (item.Status == "Pending")
                         {
-                            <span class="badge bg-warning text-dark">⏳ @Lang.T("Chờ duyệt (Đang giữ chỗ)", "Pending (Reserved)")</span>
+                            <span class="badge bg-warning text-dark">⏳ @Lang.T("Chờ duyệt", "Pending")</span>
                         }
                         else if (item.Status == "Approved")
                         {

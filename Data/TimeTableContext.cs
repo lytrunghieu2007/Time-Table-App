@@ -24,6 +24,10 @@ namespace TimetableApp.Data
         public DbSet<PersonalEvent> PersonalEvents { get; set; }
         public DbSet<AppNotification> Notifications { get; set; }
         public DbSet<TeacherSubject> TeacherSubjects { get; set; }
+        public DbSet<AiDailyUsage> AiDailyUsages { get; set; }
+        public DbSet<Semester> Semesters { get; set; }
+        public DbSet<ActivityAttendance> ActivityAttendances { get; set; }
+        public DbSet<AuditLog> AuditLogs { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -59,6 +63,12 @@ namespace TimetableApp.Data
                 .HasForeignKey(r => r.RoomId)
                 .OnDelete(DeleteBehavior.SetNull);
 
+            modelBuilder.Entity<MakeupRequest>()
+                .HasOne(m => m.Room)
+                .WithMany()
+                .HasForeignKey(m => m.RoomId)
+                .OnDelete(DeleteBehavior.SetNull);
+
             modelBuilder.Entity<TeacherSubject>()
                 .HasIndex(ts => new { ts.TeacherId, ts.SubjectId })
                 .IsUnique();
@@ -74,6 +84,45 @@ namespace TimetableApp.Data
                 .WithMany(s => s.TeacherSubjects)
                 .HasForeignKey(ts => ts.SubjectId)
                 .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<AiDailyUsage>()
+                .HasIndex(a => new { a.UserId, a.UsageDate })
+                .IsUnique();
+
+            modelBuilder.Entity<AiDailyUsage>()
+                .HasOne(a => a.User)
+                .WithMany()
+                .HasForeignKey(a => a.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<Schedule>()
+                .HasOne(s => s.Semester)
+                .WithMany(sem => sem.Schedules)
+                .HasForeignKey(s => s.SemesterId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<Semester>()
+                .HasIndex(s => s.Code)
+                .IsUnique();
+
+            modelBuilder.Entity<ActivityAttendance>()
+                .HasIndex(a => new { a.ClassActivityRequestId, a.StudentUserId })
+                .IsUnique();
+
+            modelBuilder.Entity<ActivityAttendance>()
+                .HasOne(a => a.ClassActivityRequest)
+                .WithMany()
+                .HasForeignKey(a => a.ClassActivityRequestId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<ActivityAttendance>()
+                .HasOne(a => a.StudentUser)
+                .WithMany()
+                .HasForeignKey(a => a.StudentUserId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<AuditLog>()
+                .HasIndex(a => a.CreatedAt);
         }
     }
 }

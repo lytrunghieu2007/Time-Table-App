@@ -1,0 +1,86 @@
+@model TimetableApp.Models.User
+
+@{
+    ViewData["Title"] = Lang.T("Chỉnh sửa Hồ sơ Sinh viên", "Edit Student Profile");
+    bool isAdmin = ViewBag.IsAdmin == true;
+    string? returnUrl = ViewBag.ReturnUrl as string;
+}
+
+<div class="row justify-content-center">
+    <div class="col-md-8 col-lg-6">
+        <div class="d-flex justify-content-between align-items-center mt-3 mb-2">
+            <h2 class="text-primary fw-bold mb-0">✏️ @Lang.T("Chỉnh sửa Hồ sơ Sinh viên", "Edit Student Profile")</h2>
+            <a href="@(string.IsNullOrWhiteSpace(returnUrl) ? Url.Action("StudentApprovals") : returnUrl)" class="btn btn-outline-secondary btn-sm">
+                @Lang.T("← Quay lại", "← Back")
+            </a>
+        </div>
+        <div class="small text-muted mb-3">
+            @Lang.T("Chỉ Admin và Giảng viên chủ nhiệm lớp mới có quyền chỉnh sửa thông tin cá nhân của sinh viên.", "Only Admin and the Homeroom Lecturer can edit student personal details.")
+        </div>
+
+        @if (ViewBag.Error != null)
+        {
+            <div class="alert alert-danger">@ViewBag.Error</div>
+        }
+
+        <form asp-action="EditStudentProfile" method="post" class="card shadow-sm border-0 p-4 bg-white">
+            <input type="hidden" name="userId" value="@Model.Id" />
+            <input type="hidden" name="returnUrl" value="@returnUrl" />
+
+            <div class="alert alert-light border py-2 mb-3 small d-flex justify-content-between align-items-center">
+                <span>👤 @Lang.T("Mã SV / Tài khoản:", "Username:") <strong>@Model.Username</strong></span>
+                <span class="badge bg-primary">@(Model.SchoolClass?.ClassCode ?? Model.ClassName)</span>
+            </div>
+
+            <div class="mb-3">
+                <label class="form-label fw-bold">@Lang.T("Họ và tên", "Full Name") <span class="text-danger">*</span></label>
+                <input name="fullName" value="@Model.FullName" class="form-control" required />
+            </div>
+
+            <div class="row g-3 mb-3">
+                <div class="col-md-6">
+                    <label class="form-label fw-bold">@Lang.T("Ngày tháng năm sinh", "Date of Birth")</label>
+                    <input name="dateOfBirth" type="date" value="@(Model.DateOfBirth?.ToString("yyyy-MM-dd"))" class="form-control" />
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label fw-bold">@Lang.T("Giới tính", "Gender")</label>
+                    <select name="gender" class="form-select">
+                        <option value="Nam" selected="@(Model.Gender == "Nam")">@Lang.T("Nam", "Male")</option>
+                        <option value="Nữ" selected="@(Model.Gender == "Nữ")">@Lang.T("Nữ", "Female")</option>
+                        <option value="Khác" selected="@(Model.Gender == "Khác")">@Lang.T("Khác", "Other")</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="mb-3">
+                <label class="form-label fw-bold">✉️ @Lang.T("Email của trường", "School Email")</label>
+                <input name="schoolEmail" type="email" value="@Model.SchoolEmail" class="form-control" placeholder="sv001@ms.ictu.edu.vn" />
+            </div>
+
+            @if (isAdmin)
+            {
+                <div class="row g-3 mb-3 pt-2 border-top">
+                    <div class="col-md-6">
+                        <label class="form-label fw-bold">🏫 @Lang.T("Chuyển Lớp học (Admin)", "Assign Class (Admin)")</label>
+                        <select name="classId" class="form-select" asp-items="ViewBag.AllClasses"></select>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label fw-bold">🛡️ @Lang.T("Trạng thái duyệt (Admin)", "Approval Status (Admin)")</label>
+                        <select name="approvalStatus" class="form-select">
+                            <option value="Approved" selected="@(Model.ApprovalStatus == "Approved")">✅ @Lang.T("Đã duyệt", "Approved")</option>
+                            <option value="Pending" selected="@(Model.ApprovalStatus == "Pending")">⏳ @Lang.T("Chờ duyệt", "Pending")</option>
+                            <option value="Rejected" selected="@(Model.ApprovalStatus == "Rejected")">❌ @Lang.T("Từ chối", "Rejected")</option>
+                        </select>
+                    </div>
+                </div>
+            }
+
+            <div class="d-flex gap-2 mt-2">
+                <button type="submit" class="btn btn-primary fw-semibold px-4">💾 @Lang.T("Lưu thay đổi", "Save Changes")</button>
+                <a href="@(string.IsNullOrWhiteSpace(returnUrl) ? Url.Action("StudentApprovals") : returnUrl)" class="btn btn-secondary">
+                    @Lang.T("Hủy", "Cancel")
+                </a>
+            </div>
+        </form>
+    </div>
+</div>

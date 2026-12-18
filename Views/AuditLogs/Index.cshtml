@@ -1,0 +1,94 @@
+@model IEnumerable<TimetableApp.Models.AuditLog>
+
+@{
+    ViewData["Title"] = Lang.T("Nhật ký hoạt động hệ thống", "System Audit Logs");
+    var entityTypes = ViewBag.EntityTypes as List<string> ?? new List<string>();
+    var actions = ViewBag.Actions as List<string> ?? new List<string>();
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
+    <div>
+        <h2 class="text-primary fw-bold mb-0">🛡️ @Lang.T("Nhật ký hoạt động hệ thống (Audit Log)", "System Audit Logs")</h2>
+        <div class="small text-muted">
+            @Lang.T("Ghi lại lịch sử thay đổi lịch học, duyệt đổi/dạy bù, điểm danh hoạt động, cấp lại mật khẩu và cảnh báo bảo mật (200 bản ghi gần nhất).", "Tracks timetable changes, reschedule approvals, attendance, password resets, and security alerts (latest 200 entries).")
+        </div>
+    </div>
+</div>
+
+<form method="get" class="card border-0 shadow-sm bg-white p-3 mb-3">
+    <div class="row g-2 align-items-end">
+        <div class="col-md-4">
+            <label class="form-label small fw-bold mb-1">🔍 @Lang.T("Từ khóa tìm kiếm", "Search")</label>
+            <input type="text" name="q" value="@ViewBag.Query" class="form-control form-control-sm"
+                   placeholder="@Lang.T("Tên tài khoản, lớp, nội dung...", "Username, class, details...")" />
+        </div>
+        <div class="col-6 col-md-3">
+            <label class="form-label small fw-bold mb-1">@Lang.T("Đối tượng", "Entity")</label>
+            <select name="entityType" class="form-select form-select-sm">
+                <option value="">@Lang.T("-- Tất cả --", "-- All --")</option>
+                @foreach (var et in entityTypes)
+                {
+                    <option value="@et" selected="@(string.Equals(ViewBag.EntityType as string, et, StringComparison.OrdinalIgnoreCase))">@et</option>
+                }
+            </select>
+        </div>
+        <div class="col-6 col-md-3">
+            <label class="form-label small fw-bold mb-1">@Lang.T("Hành động", "Action")</label>
+            <select name="actionFilter" class="form-select form-select-sm">
+                <option value="">@Lang.T("-- Tất cả --", "-- All --")</option>
+                @foreach (var act in actions)
+                {
+                    <option value="@act" selected="@(string.Equals(ViewBag.ActionFilter as string, act, StringComparison.OrdinalIgnoreCase))">@act</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-2 d-flex gap-1">
+            <button type="submit" class="btn btn-primary btn-sm flex-grow-1">@Lang.T("Lọc", "Filter")</button>
+            <a asp-action="Index" class="btn btn-outline-secondary btn-sm">@Lang.T("Xóa", "Clear")</a>
+        </div>
+    </div>
+</form>
+
+<div class="table-responsive shadow-sm rounded bg-white">
+    <table class="table table-bordered table-striped align-middle mb-0 small">
+        <thead class="table-dark">
+            <tr>
+                <th style="width: 145px;">@Lang.T("Thời gian", "Timestamp")</th>
+                <th style="width: 160px;">@Lang.T("Tài khoản", "User")</th>
+                <th style="width: 130px;">@Lang.T("Hành động", "Action")</th>
+                <th style="width: 120px;">@Lang.T("Đối tượng", "Entity")</th>
+                <th>@Lang.T("Chi tiết thay đổi", "Details")</th>
+            </tr>
+        </thead>
+        <tbody>
+            @if (!Model.Any())
+            {
+                <tr>
+                    <td colspan="5" class="text-center text-muted py-4">@Lang.T("Chưa có bản ghi nhật ký nào.", "No audit log entries yet.")</td>
+                </tr>
+            }
+            @foreach (var item in Model)
+            {
+                string actBadge = item.Action switch
+                {
+                    "Delete" or "Reject" or "LoginLocked" => "bg-danger",
+                    "Approve" or "Create" or "Attendance" => "bg-success",
+                    "ResetPassword" or "ChangePassword" => "bg-warning text-dark",
+                    _ => "bg-primary"
+                };
+                <tr>
+                    <td class="text-nowrap text-muted">@item.CreatedAt.ToString("dd/MM/yyyy HH:mm:ss")</td>
+                    <td class="text-nowrap">
+                        <strong>@item.Username</strong>
+                        <span class="badge bg-secondary ms-1">@item.Role</span>
+                    </td>
+                    <td class="text-nowrap"><span class="badge @actBadge">@item.Action</span></td>
+                    <td class="text-nowrap">
+                        <span class="badge bg-light text-dark border">@item.EntityType@(string.IsNullOrEmpty(item.EntityId) ? "" : $" #{item.EntityId}")</span>
+                    </td>
+                    <td>@item.Details</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>

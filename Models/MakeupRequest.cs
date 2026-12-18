@@ -9,13 +9,28 @@ namespace TimetableApp.Models
         public int TeacherId { get; set; }
         public Teacher? Teacher { get; set; }
 
+        // Loại yêu cầu: "Reschedule" (Đổi/Di chuyển buổi: xóa cũ + thêm mới) | "CancelSession" (Xóa/Xin nghỉ buổi cũ) | "MakeupOnly" (Thêm buổi dạy bù)
+        [Required]
+        public string RequestType { get; set; } = "MakeupOnly";
+
         [Required(ErrorMessage = "Vui lòng chọn lớp học")]
         public string ClassName { get; set; } = string.Empty;
 
         public int SubjectId { get; set; }
         public Subject? Subject { get; set; }
 
-        public int RoomId { get; set; }
+        // Thông tin buổi học CŨ cần xóa / di chuyển (áp dụng cho Reschedule & CancelSession)
+        public int? OriginalScheduleId { get; set; }
+
+        [DataType(DataType.Date)]
+        public DateTime? OriginalDate { get; set; }
+
+        public int? OriginalStartPeriod { get; set; }
+        public int? OriginalEndPeriod { get; set; }
+        public string? OriginalRoomName { get; set; }
+
+        // Thông tin buổi dạy bù MỚI (tùy chọn khi RequestType == "CancelSession")
+        public int? RoomId { get; set; }
         public Room? Room { get; set; }
 
         [DataType(DataType.Date)]

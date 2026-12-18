@@ -17,6 +17,71 @@ namespace TimeTableApp.Migrations
 #pragma warning disable 612, 618
             modelBuilder.HasAnnotation("ProductVersion", "10.0.15");
 
+            modelBuilder.Entity("TimetableApp.Models.ActivityAttendance", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ClassActivityRequestId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("MarkedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("MarkedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(250)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("StudentUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StudentUserId");
+
+                    b.HasIndex("ClassActivityRequestId", "StudentUserId")
+                        .IsUnique();
+
+                    b.ToTable("ActivityAttendances");
+                });
+
+            modelBuilder.Entity("TimetableApp.Models.AiDailyUsage", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UsageDate")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("UsedCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "UsageDate")
+                        .IsUnique();
+
+                    b.ToTable("AiDailyUsages");
+                });
+
             modelBuilder.Entity("TimetableApp.Models.AppNotification", b =>
                 {
                     b.Property<int>("Id")
@@ -52,6 +117,54 @@ namespace TimeTableApp.Migrations
                     b.HasIndex("UserId");
 
                     b.ToTable("Notifications");
+                });
+
+            modelBuilder.Entity("TimetableApp.Models.AuditLog", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Details")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EntityId")
+                        .HasMaxLength(60)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EntityType")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("UserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Username")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.ToTable("AuditLogs");
                 });
 
             modelBuilder.Entity("TimetableApp.Models.ClassActivityRequest", b =>
@@ -157,10 +270,29 @@ namespace TimeTableApp.Migrations
                     b.Property<int>("EndPeriod")
                         .HasColumnType("INTEGER");
 
+                    b.Property<DateTime?>("OriginalDate")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("OriginalEndPeriod")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("OriginalRoomName")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("OriginalScheduleId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("OriginalStartPeriod")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Reason")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("RejectReason")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RequestType")
+                        .IsRequired()
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime?>("ReviewedAt")
@@ -169,7 +301,7 @@ namespace TimeTableApp.Migrations
                     b.Property<int?>("ReviewedByAdminId")
                         .HasColumnType("INTEGER");
 
-                    b.Property<int>("RoomId")
+                    b.Property<int?>("RoomId")
                         .HasColumnType("INTEGER");
 
                     b.Property<int>("StartPeriod")
@@ -350,6 +482,9 @@ namespace TimeTableApp.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<int?>("SemesterId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime?>("StartDate")
                         .HasColumnType("TEXT");
 
@@ -365,6 +500,8 @@ namespace TimeTableApp.Migrations
                     b.HasKey("ScheduleId");
 
                     b.HasIndex("RoomId");
+
+                    b.HasIndex("SemesterId");
 
                     b.HasIndex("SubjectId");
 
@@ -400,6 +537,43 @@ namespace TimeTableApp.Migrations
                     b.HasIndex("HomeroomTeacherId");
 
                     b.ToTable("Classes");
+                });
+
+            modelBuilder.Entity("TimetableApp.Models.Semester", b =>
+                {
+                    b.Property<int>("SemesterId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("AcademicYear")
+                        .HasMaxLength(40)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("EndDate")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("StartDate")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("SemesterId");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.ToTable("Semesters");
                 });
 
             modelBuilder.Entity("TimetableApp.Models.Subject", b =>
@@ -478,6 +652,17 @@ namespace TimeTableApp.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("ApprovalStatus")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ApprovedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("ApprovedByUserId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int?>("ClassId")
                         .HasColumnType("INTEGER");
 
@@ -498,6 +683,13 @@ namespace TimeTableApp.Migrations
 
                     b.Property<string>("Password")
                         .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("RegisteredAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RejectionReason")
+                        .HasMaxLength(300)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Role")
@@ -521,6 +713,36 @@ namespace TimeTableApp.Migrations
                     b.HasIndex("TeacherId");
 
                     b.ToTable("Users");
+                });
+
+            modelBuilder.Entity("TimetableApp.Models.ActivityAttendance", b =>
+                {
+                    b.HasOne("TimetableApp.Models.ClassActivityRequest", "ClassActivityRequest")
+                        .WithMany()
+                        .HasForeignKey("ClassActivityRequestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TimetableApp.Models.User", "StudentUser")
+                        .WithMany()
+                        .HasForeignKey("StudentUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ClassActivityRequest");
+
+                    b.Navigation("StudentUser");
+                });
+
+            modelBuilder.Entity("TimetableApp.Models.AiDailyUsage", b =>
+                {
+                    b.HasOne("TimetableApp.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("TimetableApp.Models.AppNotification", b =>
@@ -563,8 +785,7 @@ namespace TimeTableApp.Migrations
                     b.HasOne("TimetableApp.Models.Room", "Room")
                         .WithMany()
                         .HasForeignKey("RoomId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.HasOne("TimetableApp.Models.Subject", "Subject")
                         .WithMany()
@@ -615,6 +836,11 @@ namespace TimeTableApp.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("TimetableApp.Models.Semester", "Semester")
+                        .WithMany("Schedules")
+                        .HasForeignKey("SemesterId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("TimetableApp.Models.Subject", "Subject")
                         .WithMany()
                         .HasForeignKey("SubjectId")
@@ -628,6 +854,8 @@ namespace TimeTableApp.Migrations
                         .IsRequired();
 
                     b.Navigation("Room");
+
+                    b.Navigation("Semester");
 
                     b.Navigation("Subject");
 
@@ -683,6 +911,11 @@ namespace TimeTableApp.Migrations
             modelBuilder.Entity("TimetableApp.Models.SchoolClass", b =>
                 {
                     b.Navigation("Students");
+                });
+
+            modelBuilder.Entity("TimetableApp.Models.Semester", b =>
+                {
+                    b.Navigation("Schedules");
                 });
 
             modelBuilder.Entity("TimetableApp.Models.Subject", b =>

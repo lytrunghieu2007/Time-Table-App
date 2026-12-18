@@ -1,3 +1,4 @@
+using ClosedXML.Excel;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Rendering;
@@ -14,13 +15,13 @@ namespace TimetableApp.Controllers
     {
         private readonly TimetableContext _context;
         private readonly LanguageService _lang;
-        private readonly AiMediaExtractService _mediaExtract;
+        private readonly AuditLogService _audit;
 
-        public ClassActivitiesController(TimetableContext context, LanguageService lang, AiMediaExtractService mediaExtract)
+        public ClassActivitiesController(TimetableContext context, LanguageService lang, AuditLogService audit)
         {
             _context = context;
             _lang = lang;
-            _mediaExtract = mediaExtract;
+            _audit = audit;
         }
 
         private int GetUserId()
@@ -72,15 +73,58 @@ namespace TimetableApp.Controllers
             return new List<SchoolClass>();
         }
 
+        private async Task<bool> CanManageActivityAsync(ClassActivityRequest req)
+        {
+            var userId = GetUserId();
+            if (User.IsInRole("Admin") || req.CreatedByUserId == userId) return true;
+
+            if (User.IsInRole("Teacher"))
+            {
+                int.TryParse(User.FindFirstValue("TeacherId"), out var teacherId);
+                var cls = await _context.Classes.FindAsync(req.ClassId);
+                return cls != null && cls.HomeroomTeacherId == teacherId;
+            }
+
+            if (User.IsInRole("Student"))
+            {
+                var leaderClass = await GetLeaderClassAsync(userId);
+                return leaderClass != null && leaderClass.ClassId == req.ClassId;
+            }
+
+            return false;
+        }
+
         private async Task<List<User>> GetStudentsOfClassAsync(int classId, string classCode)
         {
             var codeLower = classCode.Trim().ToLower();
-            return await _context.Users
+            var students = await _context.Users
                 .Where(u => u.Role == "Student" &&
+                            u.ApprovalStatus == "Approved" &&
                             (u.ClassId == classId ||
                              (u.ClassName != null && u.ClassName.ToLower() == codeLower)))
-                .OrderBy(u => u.FullName ?? u.Username)
                 .ToListAsync();
+            return students.OrderByVietnameseName();
+        }
+
+        private async Task<List<User>> GetEligibleStudentsForActivityAsync(ClassActivityRequest act)
+        {
+            var classCode = act.SchoolClass?.ClassCode ?? (await _context.Classes.FindAsync(act.ClassId))?.ClassCode ?? string.Empty;
+            var allClassStudents = await GetStudentsOfClassAsync(act.ClassId, classCode);
+
+            if (string.Equals(act.ParticipantScope, "Selected", StringComparison.OrdinalIgnoreCase))
+            {
+                var ids = act.GetParticipantUserIdList().ToHashSet();
+                var selected = allClassStudents.Where(s => ids.Contains(s.Id)).ToList();
+                if (selected.Count < ids.Count)
+                {
+                    var found = selected.Select(s => s.Id).ToHashSet();
+                    var extra = await _context.Users.Where(u => ids.Contains(u.Id) && !found.Contains(u.Id)).ToListAsync();
+                    selected = selected.Concat(extra).OrderByVietnameseName();
+                }
+                return selected;
+            }
+
+            return allClassStudents;
         }
 
         private string ResolvePosterRoleLabel(SchoolClass targetClass, int userId)
@@ -149,7 +193,6 @@ namespace TimetableApp.Controllers
                 .ThenByDescending(a => a.CreatedAt)
                 .ToListAsync();
 
-            // Sinh viên bình thường (không phải cán bộ lớp) chỉ thấy hoạt động toàn lớp hoặc hoạt động có tên mình tham gia
             if (isStudent && !isLeader)
             {
                 list = list.Where(a => a.Status == "Approved" && a.IsStudentIncluded(userId)).ToList();
@@ -166,6 +209,17 @@ namespace TimetableApp.Controllers
                     .ToDictionaryAsync(u => u.Id, u => string.IsNullOrWhiteSpace(u.FullName) ? u.Username : u.FullName)
                 : new Dictionary<int, string>();
 
+            var actIds = list.Select(a => a.Id).ToList();
+            var attendanceSummary = actIds.Any()
+                ? (await _context.ActivityAttendances
+                    .Where(att => actIds.Contains(att.ClassActivityRequestId))
+                    .ToListAsync())
+                    .GroupBy(att => att.ClassActivityRequestId)
+                    .ToDictionary(
+                        g => g.Key,
+                        g => (Present: g.Count(x => x.Status == "Present"), Total: g.Count()))
+                : new Dictionary<int, (int Present, int Total)>();
+
             bool canCreate = isAdmin || isLeader || (isTeacher && managedClassIds.Any());
 
             ViewBag.CanCreate = canCreate;
@@ -174,6 +228,7 @@ namespace TimetableApp.Controllers
             ViewBag.ManagedClassIds = managedClassIds;
             ViewBag.CurrentUserId = userId;
             ViewBag.ParticipantNameMap = userNameMap;
+            ViewBag.AttendanceSummary = attendanceSummary;
 
             return View(list);
         }
@@ -220,10 +275,7 @@ namespace TimetableApp.Controllers
         {
             var userId = GetUserId();
             var allowedClasses = await GetAuthorizedClassesForCreateAsync();
-            if (!allowedClasses.Any())
-            {
-                return Forbid();
-            }
+            if (!allowedClasses.Any()) return Forbid();
 
             var targetClass = allowedClasses.FirstOrDefault(c => c.ClassId == req.ClassId) ?? allowedClasses.First();
 
@@ -272,7 +324,6 @@ namespace TimetableApp.Controllers
                 ModelState.AddModelError("EndPeriod", _lang.T("Tiết kết thúc phải >= tiết bắt đầu!", "End period must be >= start period!"));
             }
 
-            // Vẫn kiểm tra trùng phòng học (nếu đặt phòng trong trường) và trùng lịch lớp (nếu Toàn lớp)
             if (ModelState.IsValid)
             {
                 var schedSameDay = (await _context.Schedules
@@ -296,9 +347,9 @@ namespace TimetableApp.Controllers
                 if (req.RoomId.HasValue)
                 {
                     var makeupBusy = await _context.MakeupRequests.AnyAsync(m =>
-                        m.Status == "Pending" && m.TargetDate == req.TargetDate &&
+                        m.Status == "Pending" && m.RoomId.HasValue && m.RequestType != "CancelSession" && m.TargetDate == req.TargetDate &&
                         m.StartPeriod <= req.EndPeriod && m.EndPeriod >= req.StartPeriod &&
-                        m.RoomId == req.RoomId.Value);
+                        m.RoomId.Value == req.RoomId.Value);
 
                     if (makeupBusy)
                     {
@@ -321,7 +372,6 @@ namespace TimetableApp.Controllers
             {
                 var posterRole = ResolvePosterRoleLabel(targetClass, userId);
 
-                // Hiệu lực ngay lập tức — Lớp trưởng, Bí thư và GVCN trực tiếp chịu trách nhiệm đăng ký mà không cần chờ duyệt
                 req.Status = "Approved";
                 req.CreatedAt = DateTime.Now;
                 req.ApprovedByUserId = userId;
@@ -332,7 +382,6 @@ namespace TimetableApp.Controllers
                 var room = req.RoomId.HasValue ? await _context.Rooms.FindAsync(req.RoomId.Value) : null;
                 var locDisplay = !string.IsNullOrWhiteSpace(req.CustomLocation) ? req.CustomLocation : (room?.RoomName ?? "-");
 
-                // 1. Gửi thông báo ngay cho đúng các sinh viên tham gia
                 List<User> targetStudents;
                 if (req.ParticipantScope == "Selected")
                 {
@@ -357,7 +406,6 @@ namespace TimetableApp.Controllers
                     });
                 }
 
-                // 2. Nếu Lớp trưởng / Bí thư đăng thì gửi thông báo để GVCN nắm tình hình lớp (không cần duyệt)
                 if (User.IsInRole("Student") && targetClass.HomeroomTeacherId.HasValue)
                 {
                     var gvcnUser = await _context.Users.FirstOrDefaultAsync(u => u.TeacherId == targetClass.HomeroomTeacherId.Value);
@@ -379,6 +427,9 @@ namespace TimetableApp.Controllers
                 }
 
                 await _context.SaveChangesAsync();
+                await _audit.LogAsync("Create", "ClassActivity", req.Id.ToString(),
+                    $"{posterRole} đăng hoạt động '{req.Title}' lớp {targetClass.ClassCode} ngày {req.TargetDate:dd/MM/yyyy} tại {locDisplay}.");
+
                 TempData["Success"] = _lang.T(
                     $"Đã đăng ký hoạt động '{req.Title}' lên Thời khóa biểu ngay lập tức và thông báo đến {targetStudents.Count} sinh viên tham gia!",
                     $"Published activity '{req.Title}' directly to the timetable and notified {targetStudents.Count} participating student(s)!"
@@ -394,49 +445,226 @@ namespace TimetableApp.Controllers
             return View(req);
         }
 
-        // 2c. AI ĐỌC ẢNH TIN NHẮN / THÔNG BÁO HOẠT ĐỘNG (AJAX TRẢ JSON)
+        // 3a. ĐIỂM DANH HOẠT ĐỘNG LỚP (GET) — LỚP TRƯỞNG / BÍ THƯ / GVCN / ADMIN
+        [Authorize(Roles = "Student,Teacher,Admin")]
+        [HttpGet]
+        public async Task<IActionResult> Attendance(int id)
+        {
+            var act = await _context.ClassActivityRequests
+                .Include(a => a.SchoolClass)
+                .Include(a => a.Room)
+                .Include(a => a.CreatedByUser)
+                .FirstOrDefaultAsync(a => a.Id == id);
+            if (act == null) return NotFound();
+
+            if (!await CanManageActivityAsync(act)) return Forbid();
+
+            var students = await GetEligibleStudentsForActivityAsync(act);
+            var existingMap = (await _context.ActivityAttendances
+                .Where(a => a.ClassActivityRequestId == id)
+                .ToListAsync())
+                .ToDictionary(a => a.StudentUserId, a => a);
+
+            ViewBag.Students = students;
+            ViewBag.AttendanceMap = existingMap;
+            return View(act);
+        }
+
+        // 3b. LƯU ĐIỂM DANH HOẠT ĐỘNG LỚP (POST)
         [Authorize(Roles = "Student,Teacher,Admin")]
         [HttpPost]
         [ValidateAntiForgeryToken]
-        public async Task<IActionResult> ExtractFromMedia(IFormFile? mediaFile, string? messageText, int? classId = null)
+        public async Task<IActionResult> SaveAttendance(int id, List<int>? studentIds, List<string>? statuses, List<string?>? notes)
         {
-            var allowedClasses = await GetAuthorizedClassesForCreateAsync();
-            if (!allowedClasses.Any())
-            {
-                return Json(new AiActivityExtractResult { ErrorMessage = _lang.T("Chỉ Lớp trưởng, Bí thư hoặc GVCN mới dùng được tính năng này!", "Only Class Monitor, Secretary, or Homeroom Lecturer can use this!") });
-            }
+            var act = await _context.ClassActivityRequests
+                .Include(a => a.SchoolClass)
+                .FirstOrDefaultAsync(a => a.Id == id);
+            if (act == null) return NotFound();
 
-            var targetClass = (classId.HasValue
-                ? allowedClasses.FirstOrDefault(c => c.ClassId == classId.Value)
-                : null) ?? allowedClasses.First();
+            if (!await CanManageActivityAsync(act)) return Forbid();
 
-            byte[]? bytes = null;
-            if (mediaFile != null && mediaFile.Length > 0)
+            studentIds ??= new List<int>();
+            statuses ??= new List<string>();
+            notes ??= new List<string?>();
+
+            var existingMap = (await _context.ActivityAttendances
+                .Where(a => a.ClassActivityRequestId == id)
+                .ToListAsync())
+                .ToDictionary(a => a.StudentUserId, a => a);
+
+            var markerId = GetUserId();
+            int presentCount = 0;
+            int absentCount = 0;
+            int excusedCount = 0;
+
+            for (int i = 0; i < studentIds.Count; i++)
             {
-                if (mediaFile.Length > 8 * 1024 * 1024)
+                int sid = studentIds[i];
+                if (sid <= 0) continue;
+
+                var rawStatus = i < statuses.Count ? statuses[i] : "Present";
+                string status = rawStatus switch
                 {
-                    return Json(new AiActivityExtractResult { ErrorMessage = _lang.T("File quá lớn (tối đa 8MB)!", "File too large (max 8MB)!") });
+                    "Absent" => "Absent",
+                    "Excused" => "Excused",
+                    _ => "Present"
+                };
+
+                if (status == "Present") presentCount++;
+                else if (status == "Absent") absentCount++;
+                else excusedCount++;
+
+                var note = i < notes.Count && !string.IsNullOrWhiteSpace(notes[i]) ? notes[i]!.Trim() : null;
+
+                if (existingMap.TryGetValue(sid, out var row))
+                {
+                    row.Status = status;
+                    row.Note = note;
+                    row.MarkedAt = DateTime.Now;
+                    row.MarkedByUserId = markerId;
                 }
-                using var ms = new MemoryStream();
-                await mediaFile.CopyToAsync(ms);
-                bytes = ms.ToArray();
+                else
+                {
+                    _context.ActivityAttendances.Add(new ActivityAttendance
+                    {
+                        ClassActivityRequestId = id,
+                        StudentUserId = sid,
+                        Status = status,
+                        Note = note,
+                        MarkedAt = DateTime.Now,
+                        MarkedByUserId = markerId
+                    });
+                }
             }
 
-            var rooms = (await _context.Rooms.OrderBy(r => r.RoomName).ToListAsync())
-                .Select(r => (r.RoomId, r.RoomName))
-                .ToList();
-            var periods = (await _context.Periods.OrderBy(p => p.PeriodNumber).ToListAsync())
-                .Select(p => (p.PeriodNumber, p.PeriodName, p.TimeRange))
-                .ToList();
+            await _context.SaveChangesAsync();
+            await _audit.LogAsync("Attendance", "ClassActivity", id.ToString(),
+                $"Điểm danh hoạt động '{act.Title}' lớp {act.SchoolClass?.ClassCode}: Có mặt {presentCount}, Vắng {absentCount}, Có phép {excusedCount}.");
 
-            var result = await _mediaExtract.ExtractClassActivityAsync(
-                bytes, mediaFile?.FileName, mediaFile?.ContentType, messageText,
-                targetClass.ClassCode, rooms, periods);
-
-            return Json(result);
+            TempData["Success"] = _lang.T(
+                $"Đã lưu điểm danh hoạt động '{act.Title}': Có mặt {presentCount}, Vắng {absentCount}, Có phép {excusedCount}!",
+                $"Saved attendance for '{act.Title}': Present {presentCount}, Absent {absentCount}, Excused {excusedCount}!"
+            );
+            return RedirectToAction(nameof(Attendance), new { id });
         }
 
-        // 3. HỦY / XÓA HOẠT ĐỘNG (Admin, GVCN lớp đó, hoặc Cán bộ lớp / Người đã đăng)
+        // 3c. XUẤT EXCEL MINH CHỨNG ĐIỂM RÈN LUYỆN HOẠT ĐỘNG LỚP (.xlsx)
+        [Authorize(Roles = "Student,Teacher,Admin")]
+        [HttpGet]
+        public async Task<IActionResult> ExportAttendanceExcel(int id)
+        {
+            var act = await _context.ClassActivityRequests
+                .Include(a => a.SchoolClass)
+                    .ThenInclude(c => c!.HomeroomTeacher)
+                .Include(a => a.Room)
+                .FirstOrDefaultAsync(a => a.Id == id);
+            if (act == null) return NotFound();
+
+            if (!await CanManageActivityAsync(act)) return Forbid();
+
+            var students = await GetEligibleStudentsForActivityAsync(act);
+            var existingMap = (await _context.ActivityAttendances
+                .Where(a => a.ClassActivityRequestId == id)
+                .ToListAsync())
+                .ToDictionary(a => a.StudentUserId, a => a);
+
+            using var wb = new XLWorkbook();
+            var ws = wb.Worksheets.Add("Điểm danh ĐRL");
+
+            ws.Cell(1, 1).Value = "BẢNG ĐIỂM DANH HOẠT ĐỘNG LỚP (MINH CHỨNG ĐIỂM RÈN LUYỆN)";
+            ws.Range(1, 1, 1, 6).Merge();
+            ws.Cell(1, 1).Style.Font.Bold = true;
+            ws.Cell(1, 1).Style.Font.FontSize = 13;
+            ws.Cell(1, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+            ws.Cell(1, 1).Style.Fill.BackgroundColor = XLColor.FromHtml("#15803d");
+            ws.Cell(1, 1).Style.Font.FontColor = XLColor.White;
+
+            ws.Cell(2, 1).Value = $"Hoạt động: {act.Title} ({act.ActivityType})";
+            ws.Range(2, 1, 2, 6).Merge();
+            ws.Cell(2, 1).Style.Font.Bold = true;
+
+            ws.Cell(3, 1).Value = $"Lớp: {act.SchoolClass?.ClassCode} | Ngày: {act.TargetDate:dd/MM/yyyy} (Tiết {act.StartPeriod}-{act.EndPeriod}) | Địa điểm: {act.DisplayLocation}";
+            ws.Range(3, 1, 3, 6).Merge();
+
+            string[] headers = { "STT", "Mã SV / Tài khoản", "Họ và tên", "Email trường", "Trạng thái", "Ghi chú" };
+            for (int c = 0; c < headers.Length; c++)
+            {
+                ws.Cell(5, c + 1).Value = headers[c];
+                ws.Cell(5, c + 1).Style.Font.Bold = true;
+                ws.Cell(5, c + 1).Style.Fill.BackgroundColor = XLColor.FromHtml("#1e293b");
+                ws.Cell(5, c + 1).Style.Font.FontColor = XLColor.White;
+                ws.Cell(5, c + 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+            }
+
+            int r = 6;
+            int idx = 1;
+            int present = 0, absent = 0, excused = 0, unmarked = 0;
+
+            foreach (var st in students)
+            {
+                existingMap.TryGetValue(st.Id, out var att);
+                string statusText;
+                if (att == null)
+                {
+                    statusText = "Chưa điểm danh";
+                    unmarked++;
+                }
+                else if (att.Status == "Present")
+                {
+                    statusText = "Có mặt";
+                    present++;
+                }
+                else if (att.Status == "Absent")
+                {
+                    statusText = "Vắng";
+                    absent++;
+                }
+                else
+                {
+                    statusText = "Có phép";
+                    excused++;
+                }
+
+                ws.Cell(r, 1).Value = idx++;
+                ws.Cell(r, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+                ws.Cell(r, 2).Value = st.Username;
+                ws.Cell(r, 3).Value = st.FullName ?? st.Username;
+                ws.Cell(r, 4).Value = st.SchoolEmail ?? "";
+                ws.Cell(r, 5).Value = statusText;
+                ws.Cell(r, 5).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+                if (att?.Status == "Present") ws.Cell(r, 5).Style.Font.FontColor = XLColor.FromHtml("#15803d");
+                else if (att?.Status == "Absent") ws.Cell(r, 5).Style.Font.FontColor = XLColor.FromHtml("#b91c1c");
+                ws.Cell(r, 6).Value = att?.Note ?? "";
+                r++;
+            }
+
+            var dataRange = ws.Range(5, 1, Math.Max(5, r - 1), 6);
+            dataRange.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+            dataRange.Style.Border.InsideBorder = XLBorderStyleValues.Thin;
+
+            r++;
+            double rate = students.Count > 0 ? Math.Round(100.0 * present / students.Count, 1) : 0;
+            ws.Cell(r, 1).Value = $"TỔNG KẾT: Tổng số {students.Count} SV | Có mặt: {present} ({rate}%) | Vắng: {absent} | Có phép: {excused}" +
+                                  (unmarked > 0 ? $" | Chưa điểm danh: {unmarked}" : "");
+            ws.Range(r, 1, r, 6).Merge();
+            ws.Cell(r, 1).Style.Font.Bold = true;
+
+            r += 2;
+            ws.Cell(r, 2).Value = "Người lập danh sách (Lớp trưởng / Bí thư)";
+            ws.Cell(r, 5).Value = $"Giảng viên chủ nhiệm ({act.SchoolClass?.HomeroomTeacher?.FullName ?? ""})";
+            ws.Cell(r, 2).Style.Font.Bold = true;
+            ws.Cell(r, 5).Style.Font.Bold = true;
+
+            ws.Columns().AdjustToContents();
+
+            using var stream = new MemoryStream();
+            wb.SaveAs(stream);
+            var safeClass = (act.SchoolClass?.ClassCode ?? "Lop").Replace(" ", "_");
+            var fileName = $"DiemDanh_{safeClass}_{act.TargetDate:yyyyMMdd}.xlsx";
+            return File(stream.ToArray(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+        }
+
+        // 4. HỦY / XÓA HOẠT ĐỘNG
         [Authorize(Roles = "Student,Teacher,Admin")]
         [HttpPost]
         [ValidateAntiForgeryToken]
@@ -447,32 +675,21 @@ namespace TimetableApp.Controllers
                 .FirstOrDefaultAsync(a => a.Id == id);
             if (req == null) return RedirectToAction(nameof(Index));
 
-            var userId = GetUserId();
-            bool allowed = User.IsInRole("Admin") || req.CreatedByUserId == userId;
-
-            if (!allowed && User.IsInRole("Teacher"))
-            {
-                int.TryParse(User.FindFirstValue("TeacherId"), out var teacherId);
-                var cls = await _context.Classes.FindAsync(req.ClassId);
-                allowed = cls != null && cls.HomeroomTeacherId == teacherId;
-            }
-            else if (!allowed && User.IsInRole("Student"))
-            {
-                var leaderClass = await GetLeaderClassAsync(userId);
-                allowed = leaderClass != null && leaderClass.ClassId == req.ClassId;
-            }
-
-            if (!allowed) return Forbid();
+            if (!await CanManageActivityAsync(req)) return Forbid();
 
             var title = req.Title;
+            var clsCode = req.SchoolClass?.ClassCode ?? $"#{req.ClassId}";
             _context.ClassActivityRequests.Remove(req);
             await _context.SaveChangesAsync();
+
+            await _audit.LogAsync("Delete", "ClassActivity", id.ToString(),
+                $"Hủy/xóa hoạt động '{title}' lớp {clsCode} (ngày {req.TargetDate:dd/MM/yyyy}).");
 
             TempData["Success"] = _lang.T($"Đã hủy/xóa hoạt động '{title}'.", $"Removed activity '{title}'.");
             return RedirectToAction(nameof(Index));
         }
 
-        // Giữ lại Approve/Reject cho các yêu cầu Pending cũ (nếu tồn tại trước khi nâng cấp)
+        // Giữ lại Approve cho yêu cầu Pending cũ nếu tồn tại
         [Authorize(Roles = "Admin,Teacher")]
         [HttpPost]
         [ValidateAntiForgeryToken]

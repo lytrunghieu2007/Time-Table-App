@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using System.Security.Claims;
 using TimetableApp.Data;
 using TimetableApp.Models;
@@ -14,11 +15,20 @@ namespace TimetableApp.Controllers
     {
         private readonly TimetableContext _context;
         private readonly LanguageService _lang;
+        private readonly AiUsageGuardService _aiGuard;
+        private readonly AuditLogService _audit;
+        private readonly IMemoryCache _cache;
 
-        public AccountController(TimetableContext context, LanguageService lang)
+        private const int MaxFailedLoginAttempts = 5;
+        private static readonly TimeSpan LockoutDuration = TimeSpan.FromMinutes(5);
+
+        public AccountController(TimetableContext context, LanguageService lang, AiUsageGuardService aiGuard, AuditLogService audit, IMemoryCache cache)
         {
             _context = context;
             _lang = lang;
+            _aiGuard = aiGuard;
+            _audit = audit;
+            _cache = cache;
         }
 
         private async Task LoadSchoolClassesAsync()
@@ -41,18 +51,72 @@ namespace TimetableApp.Controllers
         public async Task<IActionResult> Login(string username, string password, string? returnUrl = null)
         {
             var identifier = (username ?? string.Empty).Trim();
-            var hashedPassword = PasswordHelper.HashPassword(password ?? string.Empty);
+            var lockKey = $"login_fail:{identifier.ToLowerInvariant()}";
+
+            if (_cache.TryGetValue<int>(lockKey, out var failedAttempts) && failedAttempts >= MaxFailedLoginAttempts)
+            {
+                ViewBag.Error = _lang.T(
+                    $"Tài khoản tạm thời bị khóa 5 phút do nhập sai mật khẩu quá {MaxFailedLoginAttempts} lần. Vui lòng thử lại sau!",
+                    $"Account temporarily locked for 5 minutes after {MaxFailedLoginAttempts} failed login attempts. Please try again later!"
+                );
+                ViewBag.ReturnUrl = returnUrl;
+                return View();
+            }
 
             var user = await _context.Users
                 .Include(u => u.SchoolClass)
                 .FirstOrDefaultAsync(u =>
-                    (u.Username.ToLower() == identifier.ToLower() ||
-                     (u.SchoolEmail != null && u.SchoolEmail.ToLower() == identifier.ToLower()))
-                    && u.Password == hashedPassword);
+                    u.Username.ToLower() == identifier.ToLower() ||
+                    (u.SchoolEmail != null && u.SchoolEmail.ToLower() == identifier.ToLower()));
 
-            if (user == null)
+            bool needsRehash = false;
+            bool passwordOk = user != null && PasswordHelper.VerifyPassword(password ?? string.Empty, user.Password, out needsRehash);
+            if (user == null || !passwordOk)
             {
+                var nextFails = failedAttempts + 1;
+                _cache.Set(lockKey, nextFails, LockoutDuration);
+
+                if (nextFails >= MaxFailedLoginAttempts)
+                {
+                    await _audit.LogAsync("LoginLocked", "Security", user?.Id.ToString(),
+                        $"Khóa tạm đăng nhập 5 phút cho '{identifier}' sau {nextFails} lần nhập sai mật khẩu.",
+                        user?.Id, identifier, user?.Role ?? "Guest");
+                }
+
                 ViewBag.Error = _lang.T("Sai tên đăng nhập/email hoặc mật khẩu!", "Invalid username/email or password!");
+                ViewBag.ReturnUrl = returnUrl;
+                return View();
+            }
+
+            _cache.Remove(lockKey);
+
+            // Tự động nâng cấp mật khẩu cũ (SHA-256) sang PBKDF2 có Salt ngay khi đăng nhập thành công
+            if (needsRehash)
+            {
+                user.Password = PasswordHelper.HashPassword(password ?? string.Empty);
+                await _context.SaveChangesAsync();
+            }
+
+            // Kiểm tra trạng thái duyệt tài khoản Sinh viên (chờ Giảng viên chủ nhiệm / Admin xác nhận đúng lớp)
+            if (string.Equals(user.ApprovalStatus, "Pending", StringComparison.OrdinalIgnoreCase))
+            {
+                var clsLabel = user.SchoolClass?.ClassCode ?? user.ClassName ?? "";
+                ViewBag.Error = _lang.T(
+                    $"⏳ Tài khoản của bạn đang chờ Giảng viên chủ nhiệm lớp {clsLabel} (hoặc Admin) xác nhận đúng sinh viên của lớp. Vui lòng thử lại sau khi được duyệt!",
+                    $"⏳ Your account is awaiting approval from your Homeroom Lecturer of class {clsLabel} (or Admin). Please try again once approved!"
+                );
+                ViewBag.ReturnUrl = returnUrl;
+                return View();
+            }
+            if (string.Equals(user.ApprovalStatus, "Rejected", StringComparison.OrdinalIgnoreCase))
+            {
+                var reasonText = string.IsNullOrWhiteSpace(user.RejectionReason)
+                    ? string.Empty
+                    : _lang.T($" Lý do: {user.RejectionReason}", $" Reason: {user.RejectionReason}");
+                ViewBag.Error = _lang.T(
+                    $"❌ Yêu cầu đăng ký tài khoản của bạn đã bị từ chối.{reasonText} Vui lòng liên hệ GVCN hoặc Admin để được hỗ trợ.",
+                    $"❌ Your registration request was rejected.{reasonText} Please contact your Homeroom Lecturer or Admin."
+                );
                 ViewBag.ReturnUrl = returnUrl;
                 return View();
             }
@@ -140,23 +204,24 @@ namespace TimetableApp.Controllers
             ViewBag.ClassId = classId;
             ViewBag.Username = username;
 
-            if (string.IsNullOrWhiteSpace(fullName))
+            if (string.IsNullOrWhiteSpace(fullName) || fullName.Length < 4 || !fullName.Contains(' '))
             {
-                ViewBag.Error = _lang.T("Vui lòng nhập họ và tên!", "Please enter your full name!");
+                ViewBag.Error = _lang.T("Vui lòng nhập đầy đủ Họ và Tên thật của bạn (VD: Nguyễn Văn An)!", "Please enter your full real name (e.g. Nguyen Van An)!");
                 await LoadSchoolClassesAsync();
                 return View();
             }
 
-            if (!dateOfBirth.HasValue)
+            if (!dateOfBirth.HasValue || dateOfBirth.Value.Year < 1950 || dateOfBirth.Value > DateTime.Today.AddYears(-12))
             {
-                ViewBag.Error = _lang.T("Vui lòng chọn ngày tháng năm sinh!", "Please select your date of birth!");
+                ViewBag.Error = _lang.T("Vui lòng nhập ngày tháng năm sinh hợp lệ!", "Please select a valid date of birth!");
                 await LoadSchoolClassesAsync();
                 return View();
             }
 
-            if (string.IsNullOrWhiteSpace(schoolEmail) || !schoolEmail.Contains('@'))
+            var emailParts = schoolEmail.Split('@');
+            if (string.IsNullOrWhiteSpace(schoolEmail) || emailParts.Length != 2 || string.IsNullOrWhiteSpace(emailParts[0]) || !emailParts[1].Contains('.'))
             {
-                ViewBag.Error = _lang.T("Vui lòng nhập email trường hợp lệ!", "Please enter a valid school email!");
+                ViewBag.Error = _lang.T("Vui lòng nhập đúng định dạng email trường hợp lệ (VD: sv001@ms.ictu.edu.vn)!", "Please enter a valid school email address!");
                 await LoadSchoolClassesAsync();
                 return View();
             }
@@ -168,7 +233,9 @@ namespace TimetableApp.Controllers
                 return View();
             }
 
-            var selectedClass = await _context.Classes.FindAsync(classId.Value);
+            var selectedClass = await _context.Classes
+                .Include(c => c.HomeroomTeacher)
+                .FirstOrDefaultAsync(c => c.ClassId == classId.Value);
             if (selectedClass == null)
             {
                 ViewBag.Error = _lang.T("Lớp học đã chọn không tồn tại!", "Selected class does not exist!");
@@ -214,15 +281,48 @@ namespace TimetableApp.Controllers
                 ClassName = selectedClass.ClassCode,
                 Role = "Student",
                 Password = PasswordHelper.HashPassword(password),
-                MustChangePassword = false
+                MustChangePassword = false,
+                ApprovalStatus = "Pending",
+                RegisteredAt = DateTime.Now
             };
 
             _context.Users.Add(student);
             await _context.SaveChangesAsync();
 
+            // Gửi thông báo tới Giảng viên chủ nhiệm lớp (nếu đã gán) và Admin để kiểm tra đúng sinh viên của lớp trước khi duyệt
+            var notifyUserIds = new HashSet<int>();
+            if (selectedClass.HomeroomTeacherId.HasValue)
+            {
+                var gvcnUser = await _context.Users.FirstOrDefaultAsync(u => u.TeacherId == selectedClass.HomeroomTeacherId.Value);
+                if (gvcnUser != null) notifyUserIds.Add(gvcnUser.Id);
+            }
+            var adminIds = await _context.Users.Where(u => u.Role == "Admin").Select(u => u.Id).ToListAsync();
+            foreach (var aid in adminIds) notifyUserIds.Add(aid);
+
+            foreach (var uid in notifyUserIds)
+            {
+                _context.Notifications.Add(new AppNotification
+                {
+                    UserId = uid,
+                    Title = $"🎓 Sinh viên mới đăng ký vào lớp {selectedClass.ClassCode}",
+                    Message = $"{student.FullName} ({student.Username}, Email: {student.SchoolEmail}) vừa đăng ký tài khoản lớp {selectedClass.ClassCode} và đang chờ GVCN/Admin kiểm tra, phê duyệt.",
+                    Type = "StudentApproval",
+                    RelatedUrl = $"/Classes/StudentApprovals?classId={selectedClass.ClassId}",
+                    CreatedAt = DateTime.Now
+                });
+            }
+            await _context.SaveChangesAsync();
+
+            await _audit.LogAsync("RegisterPending", "User", student.Id.ToString(),
+                $"Sinh viên {student.FullName} ({student.Username}) đăng ký vào lớp {selectedClass.ClassCode} (chờ GVCN duyệt).",
+                student.Id, student.Username, "Student");
+
+            var gvcnHint = selectedClass.HomeroomTeacher != null
+                ? $" (GVCN: {selectedClass.HomeroomTeacher.FullName})"
+                : string.Empty;
             TempData["Success"] = _lang.T(
-                $"Đăng ký thành công tài khoản sinh viên {student.FullName} (Lớp {selectedClass.ClassCode})! Vui lòng đăng nhập.",
-                $"Registered student {student.FullName} (Class {selectedClass.ClassCode}) successfully! Please log in."
+                $"Đăng ký thành công! Hồ sơ của bạn ({student.FullName} — Lớp {selectedClass.ClassCode}) đã được gửi tới Giảng viên chủ nhiệm{gvcnHint} để xác nhận trước khi đăng nhập.",
+                $"Registration submitted! Your profile ({student.FullName} — Class {selectedClass.ClassCode}) has been sent to your Homeroom Lecturer{gvcnHint} for approval before login."
             );
             return RedirectToAction(nameof(Login));
         }
@@ -346,6 +446,9 @@ namespace TimetableApp.Controllers
 
             await _context.SaveChangesAsync();
 
+            await _audit.LogAsync("ResetPassword", "User", req.User.Id.ToString(),
+                $"Admin cấp lại mật khẩu cho {req.User.Role} {req.User.FullName ?? req.User.Username} ({req.User.Username}).");
+
             TempData["Success"] = _lang.T(
                 $"Đã reset mật khẩu cho {req.User.FullName ?? req.User.Username} ({req.User.Username}) thành: {newPlainPassword}",
                 $"Password reset for {req.User.FullName ?? req.User.Username} ({req.User.Username}) to: {newPlainPassword}"
@@ -374,7 +477,7 @@ namespace TimetableApp.Controllers
             var user = await _context.Users.FindAsync(userId);
             if (user == null) return RedirectToAction(nameof(Login));
 
-            if (user.Password != PasswordHelper.HashPassword(currentPassword ?? string.Empty))
+            if (!PasswordHelper.VerifyPassword(currentPassword ?? string.Empty, user.Password, out _))
             {
                 ViewBag.Error = _lang.T("Mật khẩu hiện tại không đúng!", "Current password is incorrect!");
                 return View();
@@ -390,6 +493,8 @@ namespace TimetableApp.Controllers
             user.Password = PasswordHelper.HashPassword(newPassword);
             user.MustChangePassword = false;
             await _context.SaveChangesAsync();
+            await _audit.LogAsync("ChangePassword", "User", user.Id.ToString(),
+                $"Người dùng {user.Username} đã tự đổi mật khẩu (chuẩn PBKDF2).");
 
             TempData["Success"] = _lang.T("Đổi mật khẩu thành công!", "Password changed successfully!");
             return RedirectToAction("Index", "Schedules");
@@ -419,9 +524,12 @@ namespace TimetableApp.Controllers
                 return RedirectToAction(nameof(Login));
             }
 
+            var quota = await _aiGuard.GetQuotaStatusAsync(user.Id, user.Role);
             var vm = new UserProfileViewModel
             {
                 CurrentUser = user,
+                AiDailyLimit = quota.DailyLimit,
+                AiUsedToday = quota.UsedToday,
                 UpcomingPersonalEventCount = await _context.PersonalEvents
                     .CountAsync(e => e.UserId == user.Id && e.TargetDate >= DateTime.Today)
             };
@@ -443,12 +551,13 @@ namespace TimetableApp.Controllers
                 if (studentClass != null)
                 {
                     var codeLower = studentClass.ClassCode.ToLower();
-                    vm.Classmates = await _context.Users
+                    vm.Classmates = (await _context.Users
                         .Where(u => u.Role == "Student" &&
+                                    u.ApprovalStatus == "Approved" &&
                                     (u.ClassId == studentClass.ClassId ||
                                      (u.ClassName != null && u.ClassName.ToLower() == codeLower)))
-                        .OrderBy(u => u.FullName ?? u.Username)
-                        .ToListAsync();
+                        .ToListAsync())
+                        .OrderByVietnameseName();
 
                     if (studentClass.MonitorUserId.HasValue)
                     {
@@ -584,13 +693,16 @@ namespace TimetableApp.Controllers
                 vm.TotalPendingMakeup = await _context.MakeupRequests.CountAsync(m => m.Status == "Pending");
                 vm.TotalPendingActivities = await _context.ClassActivityRequests.CountAsync(a => a.Status == "Pending");
                 vm.TotalPendingPasswordResets = await _context.PasswordResetRequests.CountAsync(p => p.Status == "Pending");
+                var (todayCalls, cacheHits) = await _aiGuard.GetAdminStatsAsync();
+                vm.AiTodayGlobalCalls = todayCalls;
+                vm.AiTotalCacheHits = cacheHits;
             }
 
             return View(vm);
         }
 
-        // 5c. CẬP NHẬT THÔNG TIN CÁ NHÂN
-        [Authorize]
+        // 5c. CẬP NHẬT THÔNG TIN CÁ NHÂN (CHỈ ADMIN ĐƯỢC PHÉP CHỈNH SỬA HỒ SƠ CÁ NHÂN)
+        [Authorize(Roles = "Admin")]
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> UpdateProfile(string fullName, DateTime? dateOfBirth, string? gender, string? schoolEmail)

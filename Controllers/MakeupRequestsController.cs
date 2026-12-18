@@ -15,20 +15,31 @@ namespace TimetableApp.Controllers
         private readonly TimetableContext _context;
         private readonly LanguageService _lang;
         private readonly AiMediaExtractService _mediaExtract;
+        private readonly AiUsageGuardService _aiGuard;
+        private readonly AuditLogService _audit;
 
         // Khóa đồng bộ đảm bảo First-Come-First-Served (ai gửi trước giữ chỗ trước) ngay cả khi 2 GV bấm cùng lúc
         private static readonly SemaphoreSlim _fcfsLock = new(1, 1);
 
-        public MakeupRequestsController(TimetableContext context, LanguageService lang, AiMediaExtractService mediaExtract)
+        public MakeupRequestsController(TimetableContext context, LanguageService lang, AiMediaExtractService mediaExtract, AiUsageGuardService aiGuard, AuditLogService audit)
         {
             _context = context;
             _lang = lang;
             _mediaExtract = mediaExtract;
+            _aiGuard = aiGuard;
+            _audit = audit;
         }
 
         private static int ToVnDayOfWeek(DateTime date)
         {
             return date.DayOfWeek == System.DayOfWeek.Sunday ? 8 : (int)date.DayOfWeek + 1;
+        }
+
+        private static string NormalizeRequestType(string? raw)
+        {
+            if (string.Equals(raw, "Reschedule", StringComparison.OrdinalIgnoreCase)) return "Reschedule";
+            if (string.Equals(raw, "CancelSession", StringComparison.OrdinalIgnoreCase)) return "CancelSession";
+            return "MakeupOnly";
         }
 
         private async Task<List<Subject>> GetTeacherAssignedSubjectsAsync(int teacherId)
@@ -41,7 +52,6 @@ namespace TimetableApp.Controllers
                 .OrderBy(s => s.SubjectName)
                 .ToListAsync();
 
-            // Dự phòng nếu bảng phân công chưa có bản ghi nào nhưng GV đã có lịch dạy trong Schedules
             if (!assigned.Any())
             {
                 assigned = await _context.Schedules
@@ -75,11 +85,24 @@ namespace TimetableApp.Controllers
             {
                 subjects = await GetTeacherAssignedSubjectsAsync(teacherId.Value);
                 ViewBag.IsSubjectFilteredByTeacher = true;
+
+                // Tải danh sách buổi học hiện có của Giảng viên để chọn nhanh khi muốn Xóa / Di chuyển buổi
+                var mySchedules = await _context.Schedules
+                    .Include(s => s.Subject)
+                    .Include(s => s.Room)
+                    .Where(s => s.TeacherId == teacherId.Value)
+                    .OrderBy(s => s.StartDate ?? DateTime.MaxValue)
+                    .ThenBy(s => s.DayOfWeek)
+                    .ThenBy(s => s.StartPeriod)
+                    .Take(100)
+                    .ToListAsync();
+                ViewBag.TeacherSchedules = mySchedules;
             }
             else
             {
                 subjects = await _context.Subjects.OrderBy(s => s.SubjectName).ToListAsync();
                 ViewBag.IsSubjectFilteredByTeacher = false;
+                ViewBag.TeacherSchedules = new List<Schedule>();
             }
 
             var subjectItems = subjects.Select(s => new
@@ -98,9 +121,14 @@ namespace TimetableApp.Controllers
             ViewBag.Rooms = new SelectList(await _context.Rooms.OrderBy(r => r.RoomName).ToListAsync(), "RoomId", "RoomName", req?.RoomId);
             ViewBag.StartPeriod = new SelectList(periodItems, "PeriodNumber", "DisplayText", req?.StartPeriod ?? 1);
             ViewBag.EndPeriod = new SelectList(periodItems, "PeriodNumber", "DisplayText", req?.EndPeriod ?? 4);
+            ViewBag.OrigStartPeriod = new SelectList(periodItems, "PeriodNumber", "DisplayText", req?.OriginalStartPeriod ?? 1);
+            ViewBag.OrigEndPeriod = new SelectList(periodItems, "PeriodNumber", "DisplayText", req?.OriginalEndPeriod ?? 4);
+
+            int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var uid);
+            ViewBag.AiQuota = await _aiGuard.GetQuotaStatusAsync(uid, User.FindFirstValue(ClaimTypes.Role));
         }
 
-        // 1. DANH SÁCH YÊU CẦU DẠY BÙ (Admin thấy tất cả để duyệt; Giảng viên thấy lịch sử đăng ký của mình)
+        // 1. DANH SÁCH YÊU CẦU ĐỔI / XÓA / DẠY BÙ
         public async Task<IActionResult> Index()
         {
             var query = _context.MakeupRequests
@@ -117,22 +145,26 @@ namespace TimetableApp.Controllers
 
             var list = await query
                 .OrderBy(m => m.Status == "Pending" ? 0 : 1)
-                .ThenBy(m => m.CreatedAt) // Ưu tiên hiển thị theo thứ tự gửi trước (FCFS)
+                .ThenBy(m => m.CreatedAt) // FCFS
                 .ToListAsync();
 
             return View(list);
         }
 
-        // 2a. GIẢNG VIÊN ĐĂNG KÝ DẠY BÙ (GET)
+        // 2a. GIẢNG VIÊN ĐĂNG KÝ ĐỔI LỊCH / XÓA BUỔI / DẠY BÙ (GET)
         [Authorize(Roles = "Teacher")]
         [HttpGet]
-        public async Task<IActionResult> Create(string? className = null, DateTime? targetDate = null, int startPeriod = 1, int endPeriod = 4)
+        public async Task<IActionResult> Create(string? className = null, DateTime? targetDate = null, int startPeriod = 1, int endPeriod = 4, string requestType = "Reschedule")
         {
             int.TryParse(User.FindFirstValue("TeacherId"), out var teacherId);
             var req = new MakeupRequest
             {
+                RequestType = NormalizeRequestType(requestType),
                 ClassName = className ?? string.Empty,
-                TargetDate = (targetDate ?? DateTime.Today.AddDays(1)).Date,
+                OriginalDate = DateTime.Today.AddDays(1),
+                OriginalStartPeriod = startPeriod,
+                OriginalEndPeriod = endPeriod,
+                TargetDate = (targetDate ?? DateTime.Today.AddDays(2)).Date,
                 StartPeriod = startPeriod,
                 EndPeriod = endPeriod
             };
@@ -140,7 +172,7 @@ namespace TimetableApp.Controllers
             return View(req);
         }
 
-        // 2b. GIẢNG VIÊN GỬI YÊU CẦU DẠY BÙ (POST - Hỗ trợ ghép nhiều lớp & giữ chỗ FCFS)
+        // 2b. GIẢNG VIÊN GỬI YÊU CẦU (POST - Hỗ trợ Đổi buổi / Xóa buổi / Dạy bù bổ sung + FCFS)
         [Authorize(Roles = "Teacher")]
         [HttpPost]
         [ValidateAntiForgeryToken]
@@ -155,35 +187,91 @@ namespace TimetableApp.Controllers
             }
 
             req.TeacherId = teacherId;
+            req.RequestType = NormalizeRequestType(req.RequestType);
             var reqClasses = req.GetClassList();
             req.ClassName = string.Join(", ", reqClasses);
+            req.OriginalRoomName = string.IsNullOrWhiteSpace(req.OriginalRoomName) ? null : req.OriginalRoomName.Trim();
+
+            if (req.RequestType == "CancelSession")
+            {
+                // Chỉ xóa/xin nghỉ buổi cũ: gán TargetDate & Start/End = buổi cũ để hiển thị nhất quán, bỏ qua RoomId
+                if (req.OriginalDate.HasValue)
+                {
+                    req.TargetDate = req.OriginalDate.Value.Date;
+                }
+                req.StartPeriod = req.OriginalStartPeriod ?? req.StartPeriod;
+                req.EndPeriod = req.OriginalEndPeriod ?? req.EndPeriod;
+                req.RoomId = null;
+                ModelState.Remove(nameof(MakeupRequest.TargetDate));
+                ModelState.Remove(nameof(MakeupRequest.RoomId));
+            }
+            else if (req.RequestType == "MakeupOnly")
+            {
+                req.OriginalScheduleId = null;
+                req.OriginalDate = null;
+                req.OriginalStartPeriod = null;
+                req.OriginalEndPeriod = null;
+                req.OriginalRoomName = null;
+            }
+
             req.TargetDate = req.TargetDate.Date;
             req.DayOfWeek = ToVnDayOfWeek(req.TargetDate);
-
-            // DayOfWeek được tính tự động từ TargetDate trên server -> xóa lỗi ModelState cũ (giá trị mặc định 0)
             ModelState.Remove(nameof(MakeupRequest.DayOfWeek));
 
             if (!reqClasses.Any())
             {
                 ModelState.AddModelError(nameof(MakeupRequest.ClassName), _lang.T(
-                    "Vui lòng chọn ít nhất 1 lớp học để đăng ký dạy bù!",
-                    "Please select at least one class for the makeup session!"
+                    "Vui lòng chọn ít nhất 1 lớp học!",
+                    "Please select at least one class!"
                 ));
             }
 
-            // Kiểm tra bảo mật phía server: giảng viên chỉ được đăng ký dạy bù cho đúng môn mình phụ trách
+            // Kiểm tra bảo mật phía server: giảng viên chỉ được thao tác trên môn mình phụ trách
             var allowedSubjects = await GetTeacherAssignedSubjectsAsync(teacherId);
             if (!allowedSubjects.Any(s => s.SubjectId == req.SubjectId))
             {
                 ModelState.AddModelError("SubjectId", _lang.T(
-                    "Bạn chỉ được đăng ký dạy bù cho các môn học bạn phụ trách giảng dạy!",
-                    "You can only request makeup classes for subjects assigned to you!"
+                    "Bạn chỉ được gửi yêu cầu cho các môn học bạn phụ trách giảng dạy!",
+                    "You can only submit requests for subjects assigned to you!"
                 ));
             }
 
-            if (req.EndPeriod < req.StartPeriod)
+            if (req.RequestType == "Reschedule" || req.RequestType == "CancelSession")
             {
-                ModelState.AddModelError("EndPeriod", _lang.T("Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu!", "End period must be >= start period!"));
+                if (!req.OriginalDate.HasValue)
+                {
+                    ModelState.AddModelError(nameof(MakeupRequest.OriginalDate), _lang.T(
+                        "Vui lòng chọn ngày của buổi học cũ cần xóa / di chuyển!",
+                        "Please choose the date of the old session to cancel/move!"
+                    ));
+                }
+                else
+                {
+                    req.OriginalDate = req.OriginalDate.Value.Date;
+                }
+
+                if (req.OriginalStartPeriod.HasValue && req.OriginalEndPeriod.HasValue && req.OriginalEndPeriod < req.OriginalStartPeriod)
+                {
+                    ModelState.AddModelError(nameof(MakeupRequest.OriginalEndPeriod), _lang.T(
+                        "Tiết kết thúc buổi cũ phải >= tiết bắt đầu!",
+                        "Original end period must be >= start period!"
+                    ));
+                }
+            }
+
+            if (req.RequestType != "CancelSession")
+            {
+                if (!req.RoomId.HasValue || req.RoomId.Value <= 0)
+                {
+                    ModelState.AddModelError(nameof(MakeupRequest.RoomId), _lang.T(
+                        "Vui lòng chọn Phòng học cho buổi dạy bù mới!",
+                        "Please select a Room for the new makeup session!"
+                    ));
+                }
+                if (req.EndPeriod < req.StartPeriod)
+                {
+                    ModelState.AddModelError("EndPeriod", _lang.T("Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu!", "End period must be >= start period!"));
+                }
             }
 
             if (!ModelState.IsValid)
@@ -195,132 +283,43 @@ namespace TimetableApp.Controllers
             await _fcfsLock.WaitAsync();
             try
             {
-                // BƯỚC 1: KIỂM TRA CÓ GIẢNG VIÊN KHÁC ĐANG CHỜ DUYỆT (PENDING) CÙNG LỚP (KỂ CẢ LỚP GHÉP) HOẶC CÙNG PHÒNG KHÔNG (FCFS!)
-                var pendingConflict = await _context.MakeupRequests
-                    .Include(m => m.Teacher)
-                    .Where(m => m.Status == "Pending"
-                             && m.TargetDate == req.TargetDate
-                             && m.StartPeriod <= req.EndPeriod
-                             && m.EndPeriod >= req.StartPeriod)
-                    .ToListAsync();
-
-                string? pendingConflictClass = null;
-                foreach (var pending in pendingConflict)
+                // Nếu có xếp lịch dạy bù MỚI (Reschedule hoặc MakeupOnly) -> kiểm tra FCFS & trùng lịch chính thức
+                if (req.RequestType != "CancelSession")
                 {
-                    var pClasses = pending.GetClassList();
-                    pendingConflictClass = reqClasses.FirstOrDefault(rc =>
-                        pClasses.Any(pc => string.Equals(pc, rc, StringComparison.OrdinalIgnoreCase)));
-                    if (pendingConflictClass != null) break;
-                }
-
-                if (pendingConflictClass != null)
-                {
-                    // Thông báo chính xác theo yêu cầu nghiệp vụ khi đã có thầy giáo khác chọn trước và đang chờ Admin phê duyệt
-                    ModelState.AddModelError(string.Empty, _lang.T(
-                        $"Đã có giảng viên chọn buổi học này cho lớp {pendingConflictClass} vì đang chờ admin phê duyệt nên chưa hiện lịch học. Xin vui lòng chọn buổi khác.",
-                        $"Another lecturer has already selected this session for class {pendingConflictClass} and is awaiting Admin approval, so it is not visible on the timetable yet. Please choose another slot."
-                    ));
-                    await PopulateFormDropdownsAsync(req, teacherId);
-                    return View(req);
-                }
-
-                var roomPending = pendingConflict.FirstOrDefault(m => m.RoomId == req.RoomId);
-                if (roomPending != null)
-                {
-                    ModelState.AddModelError(string.Empty, _lang.T(
-                        "Phòng học này đã có giảng viên khác giữ chỗ dạy bù và đang chờ admin phê duyệt. Xin vui lòng chọn phòng hoặc buổi khác.",
-                        "This room is currently reserved by another lecturer awaiting Admin approval. Please pick another room or slot."
-                    ));
-                    await PopulateFormDropdownsAsync(req, teacherId);
-                    return View(req);
-                }
-
-                // BƯỚC 2: KIỂM TRA TRÙNG LỊCH HỌC CHÍNH THỨC (Regular + Makeup đã duyệt) CHO TẤT CẢ CÁC LỚP ĐÃ CHỌN
-                var schedulesSameDay = await _context.Schedules
-                    .Include(s => s.Subject)
-                    .Where(s => s.DayOfWeek == req.DayOfWeek
-                             && s.StartPeriod <= req.EndPeriod
-                             && s.EndPeriod >= req.StartPeriod)
-                    .ToListAsync();
-
-                var activeSameDate = schedulesSameDay.Where(s =>
-                    (!s.StartDate.HasValue || req.TargetDate >= s.StartDate.Value.Date) &&
-                    (!s.EndDate.HasValue || req.TargetDate <= s.EndDate.Value.Date)).ToList();
-
-                Schedule? classBusy = null;
-                string? busyClassName = null;
-                foreach (var sched in activeSameDate)
-                {
-                    var sClasses = sched.GetClassList();
-                    busyClassName = reqClasses.FirstOrDefault(rc =>
-                        sClasses.Any(sc => string.Equals(sc, rc, StringComparison.OrdinalIgnoreCase)));
-                    if (busyClassName != null)
+                    var conflictErr = await CheckNewMakeupSlotConflictsAsync(req, reqClasses);
+                    if (conflictErr != null)
                     {
-                        classBusy = sched;
-                        break;
+                        ModelState.AddModelError(string.Empty, conflictErr);
+                        await PopulateFormDropdownsAsync(req, teacherId);
+                        return View(req);
                     }
                 }
 
-                if (classBusy != null)
-                {
-                    ModelState.AddModelError(string.Empty, _lang.T(
-                        $"Lớp {busyClassName} đã có lịch học môn {classBusy.Subject?.SubjectName} (Tiết {classBusy.StartPeriod}-{classBusy.EndPeriod}) vào ngày {req.TargetDate:dd/MM/yyyy}!",
-                        $"Class {busyClassName} already has {classBusy.Subject?.SubjectName} (P{classBusy.StartPeriod}-P{classBusy.EndPeriod}) on {req.TargetDate:dd/MM/yyyy}!"
-                    ));
-                    await PopulateFormDropdownsAsync(req, teacherId);
-                    return View(req);
-                }
-
-                var roomBusy = activeSameDate.FirstOrDefault(s => s.RoomId == req.RoomId);
-                if (roomBusy != null)
-                {
-                    ModelState.AddModelError(string.Empty, _lang.T(
-                        $"Phòng học đã bị trùng với lớp {roomBusy.ClassName} (Tiết {roomBusy.StartPeriod}-{roomBusy.EndPeriod})!",
-                        $"Room is already occupied by class {roomBusy.ClassName} (P{roomBusy.StartPeriod}-P{roomBusy.EndPeriod})!"
-                    ));
-                    await PopulateFormDropdownsAsync(req, teacherId);
-                    return View(req);
-                }
-
-                var teacherBusy = activeSameDate.FirstOrDefault(s => s.TeacherId == req.TeacherId);
-                if (teacherBusy != null)
-                {
-                    ModelState.AddModelError(string.Empty, _lang.T(
-                        $"Bạn đã có lịch dạy lớp {teacherBusy.ClassName} (Tiết {teacherBusy.StartPeriod}-{teacherBusy.EndPeriod}) vào khung giờ này!",
-                        $"You already teach class {teacherBusy.ClassName} (P{teacherBusy.StartPeriod}-P{teacherBusy.EndPeriod}) at this time!"
-                    ));
-                    await PopulateFormDropdownsAsync(req, teacherId);
-                    return View(req);
-                }
-
-                // Lưu yêu cầu dạy bù với thời gian gửi chính xác (giữ chỗ ngay lập tức!)
                 req.Status = "Pending";
                 req.CreatedAt = DateTime.Now;
                 _context.MakeupRequests.Add(req);
 
-                // Thông báo đến Admin
                 var teacher = await _context.Teachers.FindAsync(teacherId);
                 var subject = await _context.Subjects.FindAsync(req.SubjectId);
-                var admins = await _context.Users.Where(u => u.Role == "Admin").ToListAsync();
-                foreach (var admin in admins)
-                {
-                    _context.Notifications.Add(new AppNotification
-                    {
-                        UserId = admin.Id,
-                        Title = "Yêu cầu duyệt lịch dạy bù mới",
-                        Message = $"GV {teacher?.FullName} đăng ký dạy bù môn {subject?.SubjectName} cho lớp {req.ClassName} ngày {req.TargetDate:dd/MM/yyyy} (Tiết {req.StartPeriod}-{req.EndPeriod}).",
-                        Type = "MakeupRequest",
-                        RelatedUrl = "/MakeupRequests",
-                        CreatedAt = DateTime.Now
-                    });
-                }
+                await NotifyAdminsNewRequestAsync(req, teacher?.FullName, subject?.SubjectName);
 
                 await _context.SaveChangesAsync();
 
-                TempData["Success"] = _lang.T(
-                    $"Đã gửi yêu cầu dạy bù cho lớp {req.ClassName} ngày {req.TargetDate:dd/MM/yyyy} (Tiết {req.StartPeriod}-{req.EndPeriod}). Khung giờ đã được giữ chỗ chờ Admin phê duyệt!",
-                    $"Makeup request submitted for {req.ClassName} on {req.TargetDate:dd/MM/yyyy} (P{req.StartPeriod}-P{req.EndPeriod}). Slot is now reserved pending Admin approval!"
-                );
+                TempData["Success"] = req.RequestType switch
+                {
+                    "Reschedule" => _lang.T(
+                        $"Đã gửi yêu cầu ĐỔI LỊCH lớp {req.ClassName}: xóa buổi {req.OriginalDate:dd/MM/yyyy} (T{req.OriginalStartPeriod}-{req.OriginalEndPeriod}) → chuyển sang {req.TargetDate:dd/MM/yyyy} (T{req.StartPeriod}-{req.EndPeriod}). Đang giữ chỗ chờ Admin duyệt!",
+                        $"Submitted RESCHEDULE for {req.ClassName}: cancel {req.OriginalDate:dd/MM/yyyy} → move to {req.TargetDate:dd/MM/yyyy}. Pending Admin approval!"
+                    ),
+                    "CancelSession" => _lang.T(
+                        $"Đã gửi yêu cầu XÓA / XIN NGHỈ buổi học lớp {req.ClassName} ngày {req.OriginalDate:dd/MM/yyyy} (Tiết {req.OriginalStartPeriod}-{req.OriginalEndPeriod}) chờ Admin phê duyệt!",
+                        $"Submitted CANCEL SESSION for {req.ClassName} on {req.OriginalDate:dd/MM/yyyy} pending Admin approval!"
+                    ),
+                    _ => _lang.T(
+                        $"Đã gửi yêu cầu dạy bù cho lớp {req.ClassName} ngày {req.TargetDate:dd/MM/yyyy} (Tiết {req.StartPeriod}-{req.EndPeriod}). Khung giờ đã được giữ chỗ chờ Admin phê duyệt!",
+                        $"Makeup request submitted for {req.ClassName} on {req.TargetDate:dd/MM/yyyy} (P{req.StartPeriod}-P{req.EndPeriod}). Slot is now reserved pending Admin approval!"
+                    )
+                };
                 return RedirectToAction(nameof(Index));
             }
             finally
@@ -329,7 +328,126 @@ namespace TimetableApp.Controllers
             }
         }
 
-        // 2c. AI ĐỌC ẢNH / PDF / WORD ĐƠN ĐỔI LỊCH DẠY HOẶC TIN NHẮN (AJAX TRẢ JSON)
+        private async Task<string?> CheckNewMakeupSlotConflictsAsync(MakeupRequest req, List<string> reqClasses)
+        {
+            // BƯỚC 1: KIỂM TRA TRÙNG GIỮ CHỖ FCFS (Pending)
+            var pendingConflict = await _context.MakeupRequests
+                .Where(m => m.Status == "Pending"
+                         && m.RequestType != "CancelSession"
+                         && m.TargetDate == req.TargetDate
+                         && m.StartPeriod <= req.EndPeriod
+                         && m.EndPeriod >= req.StartPeriod)
+                .ToListAsync();
+
+            foreach (var pending in pendingConflict)
+            {
+                var pClasses = pending.GetClassList();
+                var dupCls = reqClasses.FirstOrDefault(rc =>
+                    pClasses.Any(pc => string.Equals(pc, rc, StringComparison.OrdinalIgnoreCase)));
+                if (dupCls != null)
+                {
+                    return _lang.T(
+                        $"Đã có giảng viên chọn buổi học này cho lớp {dupCls} vì đang chờ admin phê duyệt nên chưa hiện lịch học. Xin vui lòng chọn buổi khác.",
+                        $"Another lecturer has already selected this session for class {dupCls} and is awaiting Admin approval. Please choose another slot."
+                    );
+                }
+            }
+
+            if (req.RoomId.HasValue && pendingConflict.Any(m => m.RoomId == req.RoomId))
+            {
+                return _lang.T(
+                    "Phòng học này đã có giảng viên khác giữ chỗ dạy bù và đang chờ admin phê duyệt. Xin vui lòng chọn phòng hoặc buổi khác.",
+                    "This room is currently reserved by another lecturer awaiting Admin approval. Please pick another room or slot."
+                );
+            }
+
+            // BƯỚC 2: KIỂM TRA TRÙNG LỊCH HỌC CHÍNH THỨC (bỏ qua chính buổi cũ đang được di chuyển nếu trùng ngày)
+            var schedulesSameDay = await _context.Schedules
+                .Include(s => s.Subject)
+                .Where(s => s.DayOfWeek == req.DayOfWeek
+                         && s.StartPeriod <= req.EndPeriod
+                         && s.EndPeriod >= req.StartPeriod)
+                .ToListAsync();
+
+            var activeSameDate = schedulesSameDay.Where(s =>
+                (!s.StartDate.HasValue || req.TargetDate >= s.StartDate.Value.Date) &&
+                (!s.EndDate.HasValue || req.TargetDate <= s.EndDate.Value.Date) &&
+                !(req.RequestType == "Reschedule" && req.OriginalScheduleId.HasValue && s.ScheduleId == req.OriginalScheduleId.Value) &&
+                !(req.RequestType == "Reschedule" && req.OriginalDate.HasValue && req.OriginalDate.Value.Date == req.TargetDate.Date
+                  && s.TeacherId == req.TeacherId && s.SubjectId == req.SubjectId
+                  && req.OriginalStartPeriod.HasValue && req.OriginalEndPeriod.HasValue
+                  && s.StartPeriod <= req.OriginalEndPeriod.Value && s.EndPeriod >= req.OriginalStartPeriod.Value)
+            ).ToList();
+
+            foreach (var sched in activeSameDate)
+            {
+                var sClasses = sched.GetClassList();
+                var busyCls = reqClasses.FirstOrDefault(rc =>
+                    sClasses.Any(sc => string.Equals(sc, rc, StringComparison.OrdinalIgnoreCase)));
+                if (busyCls != null)
+                {
+                    return _lang.T(
+                        $"Lớp {busyCls} đã có lịch học môn {sched.Subject?.SubjectName} (Tiết {sched.StartPeriod}-{sched.EndPeriod}) vào ngày {req.TargetDate:dd/MM/yyyy}!",
+                        $"Class {busyCls} already has {sched.Subject?.SubjectName} (P{sched.StartPeriod}-P{sched.EndPeriod}) on {req.TargetDate:dd/MM/yyyy}!"
+                    );
+                }
+            }
+
+            if (req.RoomId.HasValue)
+            {
+                var roomBusy = activeSameDate.FirstOrDefault(s => s.RoomId == req.RoomId.Value);
+                if (roomBusy != null)
+                {
+                    return _lang.T(
+                        $"Phòng học đã bị trùng với lớp {roomBusy.ClassName} (Tiết {roomBusy.StartPeriod}-{roomBusy.EndPeriod})!",
+                        $"Room is already occupied by class {roomBusy.ClassName} (P{roomBusy.StartPeriod}-P{roomBusy.EndPeriod})!"
+                    );
+                }
+            }
+
+            var teacherBusy = activeSameDate.FirstOrDefault(s => s.TeacherId == req.TeacherId);
+            if (teacherBusy != null)
+            {
+                return _lang.T(
+                    $"Bạn đã có lịch dạy lớp {teacherBusy.ClassName} (Tiết {teacherBusy.StartPeriod}-{teacherBusy.EndPeriod}) vào khung giờ này!",
+                    $"You already teach class {teacherBusy.ClassName} (P{teacherBusy.StartPeriod}-P{teacherBusy.EndPeriod}) at this time!"
+                );
+            }
+
+            return null;
+        }
+
+        private async Task NotifyAdminsNewRequestAsync(MakeupRequest req, string? teacherName, string? subjectName)
+        {
+            var admins = await _context.Users.Where(u => u.Role == "Admin").ToListAsync();
+            string title = req.RequestType switch
+            {
+                "Reschedule" => "🔄 Yêu cầu đổi/di chuyển lịch dạy",
+                "CancelSession" => "🗑️ Yêu cầu xin nghỉ / xóa buổi dạy",
+                _ => "📝 Yêu cầu duyệt lịch dạy bù mới"
+            };
+            string msg = req.RequestType switch
+            {
+                "Reschedule" => $"GV {teacherName} xin đổi lịch môn {subjectName} lớp {req.ClassName}: xóa buổi {req.OriginalDate:dd/MM/yyyy} (T{req.OriginalStartPeriod}-{req.OriginalEndPeriod}) → chuyển sang {req.TargetDate:dd/MM/yyyy} (T{req.StartPeriod}-{req.EndPeriod}).",
+                "CancelSession" => $"GV {teacherName} xin nghỉ / xóa buổi môn {subjectName} lớp {req.ClassName} ngày {req.OriginalDate:dd/MM/yyyy} (T{req.OriginalStartPeriod}-{req.OriginalEndPeriod}).",
+                _ => $"GV {teacherName} đăng ký dạy bù môn {subjectName} lớp {req.ClassName} ngày {req.TargetDate:dd/MM/yyyy} (T{req.StartPeriod}-{req.EndPeriod})."
+            };
+
+            foreach (var admin in admins)
+            {
+                _context.Notifications.Add(new AppNotification
+                {
+                    UserId = admin.Id,
+                    Title = title,
+                    Message = msg,
+                    Type = "MakeupRequest",
+                    RelatedUrl = "/MakeupRequests",
+                    CreatedAt = DateTime.Now
+                });
+            }
+        }
+
+        // 2c. AI ĐỌC ẢNH / PDF / WORD ĐƠN ĐỔI LỊCH DẠY (CẢ LỊCH XIN NGHỈ CŨ & LỊCH DẠY BÙ MỚI)
         [Authorize(Roles = "Teacher")]
         [HttpPost]
         [ValidateAntiForgeryToken]
@@ -364,14 +482,16 @@ namespace TimetableApp.Controllers
                 .Select(p => (p.PeriodNumber, p.PeriodName, p.TimeRange))
                 .ToList();
 
+            int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId);
+            var userRole = User.FindFirstValue(ClaimTypes.Role);
             var result = await _mediaExtract.ExtractMakeupSessionsAsync(
                 bytes, mediaFile?.FileName, mediaFile?.ContentType, messageText,
-                knownClasses, assignedSubjects, knownRooms, periods);
+                knownClasses, assignedSubjects, knownRooms, periods, userId, userRole);
 
             return Json(result);
         }
 
-        // 2d. GỬI HÀNG LOẠT NHIỀU BUỔI DẠY BÙ TRÍCH XUẤT TỪ 1 ĐƠN PDF / WORD
+        // 2d. GỬI HÀNG LOẠT NHIỀU CẶP ĐỔI LỊCH / XÓA BUỔI / DẠY BÙ TỪ 1 ĐƠN PDF / WORD
         [Authorize(Roles = "Teacher")]
         [HttpPost]
         [ValidateAntiForgeryToken]
@@ -380,14 +500,13 @@ namespace TimetableApp.Controllers
             int.TryParse(User.FindFirstValue("TeacherId"), out var teacherId);
             if (teacherId <= 0 || sessions == null || !sessions.Any())
             {
-                TempData["Error"] = _lang.T("Không có buổi dạy bù hợp lệ để gửi!", "No valid makeup sessions to submit!");
+                TempData["Error"] = _lang.T("Không có yêu cầu đổi lịch/dạy bù hợp lệ để gửi!", "No valid sessions to submit!");
                 return RedirectToAction(nameof(Create));
             }
 
             var allowedSubjects = await GetTeacherAssignedSubjectsAsync(teacherId);
             var allowedSubjectIds = allowedSubjects.Select(s => s.SubjectId).ToHashSet();
             var teacher = await _context.Teachers.FindAsync(teacherId);
-            var admins = await _context.Users.Where(u => u.Role == "Admin").ToListAsync();
 
             int createdCount = 0;
             var errors = new List<string>();
@@ -397,8 +516,19 @@ namespace TimetableApp.Controllers
             {
                 foreach (var req in sessions)
                 {
+                    req.RequestType = NormalizeRequestType(req.RequestType);
                     var reqClasses = req.GetClassList();
-                    if (!reqClasses.Any() || req.RoomId <= 0 || !allowedSubjectIds.Contains(req.SubjectId))
+
+                    if (req.RequestType == "CancelSession")
+                    {
+                        if (req.OriginalDate.HasValue) req.TargetDate = req.OriginalDate.Value.Date;
+                        req.StartPeriod = req.OriginalStartPeriod ?? req.StartPeriod;
+                        req.EndPeriod = req.OriginalEndPeriod ?? req.EndPeriod;
+                        req.RoomId = null;
+                    }
+
+                    if (!reqClasses.Any() || !allowedSubjectIds.Contains(req.SubjectId) ||
+                        (req.RequestType != "CancelSession" && (!req.RoomId.HasValue || req.RoomId.Value <= 0)))
                     {
                         errors.Add($"{req.TargetDate:dd/MM/yyyy} ({req.ClassName}): " + _lang.T("Thiếu lớp/phòng hoặc môn không thuộc phụ trách.", "Missing class/room or unauthorized subject."));
                         continue;
@@ -407,49 +537,18 @@ namespace TimetableApp.Controllers
                     req.TeacherId = teacherId;
                     req.ClassName = string.Join(", ", reqClasses);
                     req.TargetDate = req.TargetDate.Date;
+                    req.OriginalDate = req.OriginalDate?.Date;
                     req.DayOfWeek = ToVnDayOfWeek(req.TargetDate);
                     if (req.EndPeriod < req.StartPeriod) req.EndPeriod = req.StartPeriod;
 
-                    // Kiểm tra trùng giữ chỗ FCFS
-                    var pendingConflict = await _context.MakeupRequests
-                        .Where(m => m.Status == "Pending"
-                                 && m.TargetDate == req.TargetDate
-                                 && m.StartPeriod <= req.EndPeriod
-                                 && m.EndPeriod >= req.StartPeriod)
-                        .ToListAsync();
-
-                    bool hasClassPending = pendingConflict.Any(p =>
-                        p.GetClassList().Any(pc => reqClasses.Any(rc => string.Equals(pc, rc, StringComparison.OrdinalIgnoreCase))));
-                    if (hasClassPending)
+                    if (req.RequestType != "CancelSession")
                     {
-                        errors.Add($"{req.TargetDate:dd/MM/yyyy} ({req.ClassName}, Tiết {req.StartPeriod}-{req.EndPeriod}): " +
-                            _lang.T("Đã có giảng viên chọn buổi học này đang chờ duyệt.", "Slot already reserved pending approval."));
-                        continue;
-                    }
-
-                    if (pendingConflict.Any(p => p.RoomId == req.RoomId))
-                    {
-                        errors.Add($"{req.TargetDate:dd/MM/yyyy} (Tiết {req.StartPeriod}-{req.EndPeriod}): " +
-                            _lang.T("Phòng đang được giữ chỗ dạy bù.", "Room reserved pending approval."));
-                        continue;
-                    }
-
-                    // Kiểm tra trùng lịch chính thức
-                    var activeSameDate = (await _context.Schedules
-                        .Include(s => s.Subject)
-                        .Where(s => s.DayOfWeek == req.DayOfWeek && s.StartPeriod <= req.EndPeriod && s.EndPeriod >= req.StartPeriod)
-                        .ToListAsync())
-                        .Where(s => (!s.StartDate.HasValue || req.TargetDate >= s.StartDate.Value.Date) &&
-                                    (!s.EndDate.HasValue || req.TargetDate <= s.EndDate.Value.Date))
-                        .ToList();
-
-                    if (activeSameDate.Any(s => s.GetClassList().Any(sc => reqClasses.Any(rc => string.Equals(sc, rc, StringComparison.OrdinalIgnoreCase)))) ||
-                        activeSameDate.Any(s => s.RoomId == req.RoomId) ||
-                        activeSameDate.Any(s => s.TeacherId == teacherId))
-                    {
-                        errors.Add($"{req.TargetDate:dd/MM/yyyy} ({req.ClassName}, Tiết {req.StartPeriod}-{req.EndPeriod}): " +
-                            _lang.T("Trùng lịch học chính thức của lớp, phòng hoặc giảng viên.", "Conflicts with existing schedule."));
-                        continue;
+                        var conflictErr = await CheckNewMakeupSlotConflictsAsync(req, reqClasses);
+                        if (conflictErr != null)
+                        {
+                            errors.Add($"{req.TargetDate:dd/MM/yyyy} ({req.ClassName}): {conflictErr}");
+                            continue;
+                        }
                     }
 
                     req.Status = "Pending";
@@ -458,18 +557,7 @@ namespace TimetableApp.Controllers
                     await _context.SaveChangesAsync();
 
                     var subj = allowedSubjects.FirstOrDefault(s => s.SubjectId == req.SubjectId);
-                    foreach (var admin in admins)
-                    {
-                        _context.Notifications.Add(new AppNotification
-                        {
-                            UserId = admin.Id,
-                            Title = "Yêu cầu duyệt lịch dạy bù mới",
-                            Message = $"GV {teacher?.FullName} đăng ký dạy bù môn {subj?.SubjectName} cho lớp {req.ClassName} ngày {req.TargetDate:dd/MM/yyyy} (Tiết {req.StartPeriod}-{req.EndPeriod}).",
-                            Type = "MakeupRequest",
-                            RelatedUrl = "/MakeupRequests",
-                            CreatedAt = DateTime.Now
-                        });
-                    }
+                    await NotifyAdminsNewRequestAsync(req, teacher?.FullName, subj?.SubjectName);
                     await _context.SaveChangesAsync();
                     createdCount++;
                 }
@@ -482,8 +570,8 @@ namespace TimetableApp.Controllers
             if (createdCount > 0)
             {
                 TempData["Success"] = _lang.T(
-                    $"Đã gửi thành công {createdCount}/{sessions.Count} buổi dạy bù chờ Admin phê duyệt!",
-                    $"Successfully submitted {createdCount}/{sessions.Count} makeup session(s) pending Admin approval!"
+                    $"Đã gửi thành công {createdCount}/{sessions.Count} yêu cầu đổi lịch / dạy bù chờ Admin phê duyệt!",
+                    $"Successfully submitted {createdCount}/{sessions.Count} reschedule/makeup request(s) pending Admin approval!"
                 );
             }
             if (errors.Any())
@@ -494,7 +582,146 @@ namespace TimetableApp.Controllers
             return RedirectToAction(nameof(Index));
         }
 
-        // 3. ADMIN PHÊ DUYỆT DẠY BÙ -> TẠO LỊCH BÙ + QUÉT TRÙNG LỊCH TỰ DO CÁ NHÂN (ĐÁNH DẤU ĐỎ & BÁO NGAY!)
+        // XÓA HOẶC TÁCH CHÍNH XÁC 1 NGÀY CỤ THỂ KHỎI LỊCH HỌC CŨ (KHÔNG LÀM HỎNG CÁC TUẦN KHÁC!)
+        private async Task<int> RemoveOrSplitScheduleForDateAsync(MakeupRequest req)
+        {
+            if (!req.OriginalDate.HasValue) return 0;
+
+            var origDate = req.OriginalDate.Value.Date;
+            int origVnDay = ToVnDayOfWeek(origDate);
+            var reqClasses = req.GetClassList();
+
+            var matchedSchedules = new List<Schedule>();
+
+            if (req.OriginalScheduleId.HasValue)
+            {
+                var exact = await _context.Schedules.FindAsync(req.OriginalScheduleId.Value);
+                if (exact != null &&
+                    (!exact.StartDate.HasValue || origDate >= exact.StartDate.Value.Date) &&
+                    (!exact.EndDate.HasValue || origDate <= exact.EndDate.Value.Date))
+                {
+                    matchedSchedules.Add(exact);
+                }
+            }
+
+            if (!matchedSchedules.Any())
+            {
+                var candidates = await _context.Schedules
+                    .Where(s => s.TeacherId == req.TeacherId
+                             && s.SubjectId == req.SubjectId
+                             && s.DayOfWeek == origVnDay)
+                    .ToListAsync();
+
+                matchedSchedules = candidates.Where(s =>
+                {
+                    bool activeOnDate = (!s.StartDate.HasValue || origDate >= s.StartDate.Value.Date) &&
+                                        (!s.EndDate.HasValue || origDate <= s.EndDate.Value.Date);
+                    if (!activeOnDate) return false;
+
+                    bool classMatches = !reqClasses.Any() || s.GetClassList().Any(sc =>
+                        reqClasses.Any(rc => string.Equals(sc, rc, StringComparison.OrdinalIgnoreCase)));
+                    if (!classMatches) return false;
+
+                    if (req.OriginalStartPeriod.HasValue && req.OriginalEndPeriod.HasValue)
+                    {
+                        return s.StartPeriod <= req.OriginalEndPeriod.Value && s.EndPeriod >= req.OriginalStartPeriod.Value;
+                    }
+                    return true;
+                }).ToList();
+            }
+
+            int affectedCount = 0;
+            foreach (var sched in matchedSchedules)
+            {
+                affectedCount++;
+                var schedClasses = sched.GetClassList();
+                var remainingClasses = schedClasses
+                    .Where(sc => !reqClasses.Any(rc => string.Equals(sc, rc, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+
+                bool isSingleDay = sched.StartDate.HasValue && sched.EndDate.HasValue &&
+                                   sched.StartDate.Value.Date == origDate && sched.EndDate.Value.Date == origDate;
+
+                if (isSingleDay)
+                {
+                    if (!remainingClasses.Any())
+                    {
+                        _context.Schedules.Remove(sched);
+                    }
+                    else
+                    {
+                        sched.ClassName = string.Join(", ", remainingClasses);
+                    }
+                }
+                else
+                {
+                    // Lịch lặp nhiều tuần -> tách đôi trước & sau ngày origDate để CHỈ xóa đúng ngày origDate!
+                    var origStart = sched.StartDate?.Date;
+                    var origEnd = sched.EndDate?.Date;
+                    var beforeEnd = origDate.AddDays(-1);
+                    var afterStart = origDate.AddDays(1);
+
+                    bool hasBefore = !origStart.HasValue || origStart.Value <= beforeEnd;
+                    bool hasAfter = !origEnd.HasValue || origEnd.Value >= afterStart;
+
+                    if (hasBefore && hasAfter)
+                    {
+                        sched.EndDate = beforeEnd;
+                        _context.Schedules.Add(new Schedule
+                        {
+                            ClassName = sched.ClassName,
+                            DayOfWeek = sched.DayOfWeek,
+                            StartPeriod = sched.StartPeriod,
+                            EndPeriod = sched.EndPeriod,
+                            StartDate = afterStart,
+                            EndDate = origEnd,
+                            ScheduleType = sched.ScheduleType,
+                            Note = sched.Note,
+                            SubjectId = sched.SubjectId,
+                            TeacherId = sched.TeacherId,
+                            RoomId = sched.RoomId,
+                            SemesterId = sched.SemesterId
+                        });
+                    }
+                    else if (hasBefore)
+                    {
+                        sched.EndDate = beforeEnd;
+                    }
+                    else if (hasAfter)
+                    {
+                        sched.StartDate = afterStart;
+                    }
+                    else
+                    {
+                        _context.Schedules.Remove(sched);
+                    }
+
+                    // Nếu là lớp ghép nhưng chỉ xin nghỉ 1 lớp con -> giữ lại các lớp không nghỉ trong ngày origDate
+                    if (remainingClasses.Any())
+                    {
+                        _context.Schedules.Add(new Schedule
+                        {
+                            ClassName = string.Join(", ", remainingClasses),
+                            DayOfWeek = sched.DayOfWeek,
+                            StartPeriod = sched.StartPeriod,
+                            EndPeriod = sched.EndPeriod,
+                            StartDate = origDate,
+                            EndDate = origDate,
+                            ScheduleType = sched.ScheduleType,
+                            Note = sched.Note,
+                            SubjectId = sched.SubjectId,
+                            TeacherId = sched.TeacherId,
+                            RoomId = sched.RoomId,
+                            SemesterId = sched.SemesterId
+                        });
+                    }
+                }
+            }
+
+            return affectedCount;
+        }
+
+        // 3. ADMIN PHÊ DUYỆT -> XÓA/TÁCH LỊCH CŨ (NẾU CÓ) + THÊM LỊCH BÙ MỚI (NẾU CÓ) + QUÉT TRÙNG LỊCH CÁ NHÂN
         [Authorize(Roles = "Admin")]
         [HttpPost]
         [ValidateAntiForgeryToken]
@@ -508,22 +735,36 @@ namespace TimetableApp.Controllers
 
             if (req == null || req.Status != "Pending") return RedirectToAction(nameof(Index));
 
-            // 1. Tạo bản ghi Schedule loại "Makeup" cho đúng ngày dạy bù
-            var makeupSchedule = new Schedule
+            int removedOldCount = 0;
+            // BƯỚC 1: Xóa / tách buổi học CŨ khỏi Thời khóa biểu nếu là Đổi lịch (Reschedule) hoặc Xóa buổi (CancelSession)
+            if ((req.RequestType == "Reschedule" || req.RequestType == "CancelSession") && req.OriginalDate.HasValue)
             {
-                ClassName = req.ClassName,
-                DayOfWeek = req.DayOfWeek,
-                StartPeriod = req.StartPeriod,
-                EndPeriod = req.EndPeriod,
-                StartDate = req.TargetDate.Date,
-                EndDate = req.TargetDate.Date,
-                SubjectId = req.SubjectId,
-                TeacherId = req.TeacherId,
-                RoomId = req.RoomId,
-                ScheduleType = "Makeup",
-                Note = string.IsNullOrWhiteSpace(req.Reason) ? "Lịch dạy bù" : $"Dạy bù: {req.Reason}"
-            };
-            _context.Schedules.Add(makeupSchedule);
+                removedOldCount = await RemoveOrSplitScheduleForDateAsync(req);
+            }
+
+            // BƯỚC 2: Tạo buổi học bù MỚI nếu là Đổi lịch (Reschedule) hoặc Dạy bù bổ sung (MakeupOnly)
+            if (req.RequestType != "CancelSession" && req.RoomId.HasValue)
+            {
+                var activeSemId = (await _context.Semesters.FirstOrDefaultAsync(s => s.IsActive))?.SemesterId;
+                var makeupSchedule = new Schedule
+                {
+                    ClassName = req.ClassName,
+                    DayOfWeek = req.DayOfWeek,
+                    StartPeriod = req.StartPeriod,
+                    EndPeriod = req.EndPeriod,
+                    StartDate = req.TargetDate.Date,
+                    EndDate = req.TargetDate.Date,
+                    SubjectId = req.SubjectId,
+                    TeacherId = req.TeacherId,
+                    RoomId = req.RoomId.Value,
+                    SemesterId = activeSemId,
+                    ScheduleType = "Makeup",
+                    Note = req.RequestType == "Reschedule" && req.OriginalDate.HasValue
+                        ? $"Đổi từ {req.OriginalDate:dd/MM} {(string.IsNullOrWhiteSpace(req.Reason) ? "" : $"— {req.Reason}")}".Trim()
+                        : (string.IsNullOrWhiteSpace(req.Reason) ? "Lịch dạy bù" : $"Dạy bù: {req.Reason}")
+                };
+                _context.Schedules.Add(makeupSchedule);
+            }
 
             req.Status = "Approved";
             req.ReviewedAt = DateTime.Now;
@@ -532,26 +773,35 @@ namespace TimetableApp.Controllers
                 req.ReviewedByAdminId = adminId;
             }
 
-            // 2. Thông báo cho Giảng viên đã được duyệt
+            // BƯỚC 3: Thông báo cho Giảng viên & toàn bộ Sinh viên các lớp liên quan + quét trùng lịch tự do cá nhân
             var teacherUser = await _context.Users.FirstOrDefaultAsync(u => u.TeacherId == req.TeacherId);
             if (teacherUser != null)
             {
+                string tTitle = req.RequestType switch
+                {
+                    "Reschedule" => "🔄 Yêu cầu đổi lịch dạy đã được duyệt",
+                    "CancelSession" => "🗑️ Yêu cầu nghỉ/xóa buổi dạy đã được duyệt",
+                    _ => "✅ Lịch dạy bù đã được phê duyệt"
+                };
+                string tMsg = req.RequestType switch
+                {
+                    "Reschedule" => $"Admin đã duyệt đổi lịch môn {req.Subject?.SubjectName} lớp {req.ClassName}: đã xóa buổi {req.OriginalDate:dd/MM/yyyy} và cập nhật lịch mới ngày {req.TargetDate:dd/MM/yyyy} (Tiết {req.StartPeriod}-{req.EndPeriod}, P.{req.Room?.RoomName}).",
+                    "CancelSession" => $"Admin đã duyệt hủy buổi dạy môn {req.Subject?.SubjectName} lớp {req.ClassName} ngày {req.OriginalDate:dd/MM/yyyy} (Tiết {req.OriginalStartPeriod}-{req.OriginalEndPeriod}).",
+                    _ => $"Admin đã duyệt lịch dạy bù môn {req.Subject?.SubjectName} lớp {req.ClassName} ngày {req.TargetDate:dd/MM/yyyy} (Tiết {req.StartPeriod}-{req.EndPeriod}, P.{req.Room?.RoomName})."
+                };
+
                 _context.Notifications.Add(new AppNotification
                 {
                     UserId = teacherUser.Id,
-                    Title = "Lịch dạy bù đã được phê duyệt",
-                    Message = $"Admin đã duyệt lịch dạy bù môn {req.Subject?.SubjectName} lớp {req.ClassName} ngày {req.TargetDate:dd/MM/yyyy} (Tiết {req.StartPeriod}-{req.EndPeriod}, Phòng {req.Room?.RoomName}).",
+                    Title = tTitle,
+                    Message = tMsg,
                     Type = "Info",
                     RelatedUrl = $"/Schedules?weekDate={req.TargetDate:yyyy-MM-dd}",
                     CreatedAt = DateTime.Now
                 });
             }
 
-            // 3. Tìm toàn bộ Sinh viên của TẤT CẢ các lớp (hỗ trợ cả lớp ghép) + Giảng viên dạy bù để gửi thông báo & QUÉT TRÙNG LỊCH TỰ DO CÁ NHÂN
-            var reqClassSet = req.GetClassList()
-                .Select(c => c.ToLowerInvariant())
-                .ToHashSet();
-
+            var reqClassSet = req.GetClassList().Select(c => c.ToLowerInvariant()).ToHashSet();
             var affectedStudents = (await _context.Users
                 .Include(u => u.SchoolClass)
                 .Where(u => u.Role == "Student")
@@ -563,42 +813,60 @@ namespace TimetableApp.Controllers
                 })
                 .ToList();
 
-            var affectedUserIds = affectedStudents.Select(s => s.Id).ToList();
-            if (teacherUser != null) affectedUserIds.Add(teacherUser.Id);
-
-            var conflictingPersonalEvents = await _context.PersonalEvents
-                .Where(e => affectedUserIds.Contains(e.UserId)
-                         && e.TargetDate == req.TargetDate.Date
-                         && e.StartPeriod <= req.EndPeriod
-                         && e.EndPeriod >= req.StartPeriod)
-                .ToListAsync();
-
+            int conflictCount = 0;
             var conflictUserSet = new HashSet<int>();
-            foreach (var pev in conflictingPersonalEvents)
-            {
-                pev.IsConflictWithMakeup = true;
-                pev.ConflictMessage = $"Trùng lịch học bù môn {req.Subject?.SubjectName} (Tiết {req.StartPeriod}-{req.EndPeriod})!";
-                conflictUserSet.Add(pev.UserId);
 
-                _context.Notifications.Add(new AppNotification
+            if (req.RequestType != "CancelSession")
+            {
+                var affectedUserIds = affectedStudents.Select(s => s.Id).ToList();
+                if (teacherUser != null) affectedUserIds.Add(teacherUser.Id);
+
+                var conflictingPersonalEvents = await _context.PersonalEvents
+                    .Where(e => affectedUserIds.Contains(e.UserId)
+                             && e.TargetDate == req.TargetDate.Date
+                             && e.StartPeriod <= req.EndPeriod
+                             && e.EndPeriod >= req.StartPeriod)
+                    .ToListAsync();
+
+                conflictCount = conflictingPersonalEvents.Count;
+                foreach (var pev in conflictingPersonalEvents)
                 {
-                    UserId = pev.UserId,
-                    Title = "⚠️ Trùng lịch học bù với lịch cá nhân!",
-                    Message = $"Buổi học bù môn {req.Subject?.SubjectName} ngày {req.TargetDate:dd/MM/yyyy} (Tiết {req.StartPeriod}-{req.EndPeriod}) bị trùng với lịch tự do '{pev.Title}' của bạn. Lịch học bù được ưu tiên hiển thị!",
-                    Type = "MakeupConflict",
-                    RelatedUrl = $"/Schedules?weekDate={req.TargetDate:yyyy-MM-dd}",
-                    CreatedAt = DateTime.Now
-                });
+                    pev.IsConflictWithMakeup = true;
+                    pev.ConflictMessage = $"Trùng lịch học bù môn {req.Subject?.SubjectName} (Tiết {req.StartPeriod}-{req.EndPeriod})!";
+                    conflictUserSet.Add(pev.UserId);
+
+                    _context.Notifications.Add(new AppNotification
+                    {
+                        UserId = pev.UserId,
+                        Title = "⚠️ Trùng lịch học bù với lịch cá nhân!",
+                        Message = $"Buổi học bù môn {req.Subject?.SubjectName} ngày {req.TargetDate:dd/MM/yyyy} (Tiết {req.StartPeriod}-{req.EndPeriod}) bị trùng với lịch tự do '{pev.Title}' của bạn. Lịch học bù được ưu tiên hiển thị!",
+                        Type = "MakeupConflict",
+                        RelatedUrl = $"/Schedules?weekDate={req.TargetDate:yyyy-MM-dd}",
+                        CreatedAt = DateTime.Now
+                    });
+                }
             }
 
-            // Gửi thông báo lịch học bù mới cho sinh viên chưa bị trùng lịch cá nhân
             foreach (var st in affectedStudents.Where(s => !conflictUserSet.Contains(s.Id)))
             {
+                string sTitle = req.RequestType switch
+                {
+                    "Reschedule" => "🔄 Thay đổi lịch học (Nghỉ buổi cũ → Chuyển sang buổi mới)",
+                    "CancelSession" => "📢 Thông báo nghỉ buổi học",
+                    _ => "⚡ Có lịch học bù mới"
+                };
+                string sMsg = req.RequestType switch
+                {
+                    "Reschedule" => $"Môn {req.Subject?.SubjectName} lớp {req.ClassName}: NGHỈ buổi ngày {req.OriginalDate:dd/MM/yyyy} (Tiết {req.OriginalStartPeriod}-{req.OriginalEndPeriod}) → chuyển sang học ngày {req.TargetDate:dd/MM/yyyy} (Tiết {req.StartPeriod}-{req.EndPeriod}, P.{req.Room?.RoomName}).",
+                    "CancelSession" => $"Lớp {req.ClassName} được nghỉ buổi học môn {req.Subject?.SubjectName} ngày {req.OriginalDate:dd/MM/yyyy} (Tiết {req.OriginalStartPeriod}-{req.OriginalEndPeriod}). {(string.IsNullOrWhiteSpace(req.Reason) ? "" : $"Lý do: {req.Reason}")}",
+                    _ => $"Lớp {req.ClassName} có buổi học bù môn {req.Subject?.SubjectName} ngày {req.TargetDate:dd/MM/yyyy} (Tiết {req.StartPeriod}-{req.EndPeriod}, P.{req.Room?.RoomName})."
+                };
+
                 _context.Notifications.Add(new AppNotification
                 {
                     UserId = st.Id,
-                    Title = "⚡ Có lịch học bù mới",
-                    Message = $"Lớp {req.ClassName} có buổi học bù môn {req.Subject?.SubjectName} ngày {req.TargetDate:dd/MM/yyyy} (Tiết {req.StartPeriod}-{req.EndPeriod}, Phòng {req.Room?.RoomName}).",
+                    Title = sTitle,
+                    Message = sMsg,
                     Type = "Info",
                     RelatedUrl = $"/Schedules?weekDate={req.TargetDate:yyyy-MM-dd}",
                     CreatedAt = DateTime.Now
@@ -607,14 +875,28 @@ namespace TimetableApp.Controllers
 
             await _context.SaveChangesAsync();
 
-            TempData["Success"] = _lang.T(
-                $"Đã phê duyệt lịch dạy bù cho GV {req.Teacher?.FullName}! ({conflictingPersonalEvents.Count} lịch cá nhân bị trùng đã được đánh dấu đỏ & thông báo).",
-                $"Approved makeup class for {req.Teacher?.FullName}! ({conflictingPersonalEvents.Count} overlapping personal events flagged in red & notified)."
-            );
+            await _audit.LogAsync("Approve", "MakeupRequest", req.Id.ToString(),
+                $"Duyệt {req.RequestType} cho GV {req.Teacher?.FullName} lớp {req.ClassName} môn {req.Subject?.SubjectName} (xóa/tách {removedOldCount} buổi cũ, ngày mới {req.TargetDate:dd/MM/yyyy}).");
+
+            TempData["Success"] = req.RequestType switch
+            {
+                "Reschedule" => _lang.T(
+                    $"Đã phê duyệt ĐỔI LỊCH cho GV {req.Teacher?.FullName}! Đã xóa/tách {removedOldCount} buổi cũ ngày {req.OriginalDate:dd/MM/yyyy} và thêm buổi mới ngày {req.TargetDate:dd/MM/yyyy} ({conflictCount} lịch cá nhân trùng đã cảnh báo).",
+                    $"Approved RESCHEDULE for {req.Teacher?.FullName}! Removed/split {removedOldCount} old session(s) and added new session."
+                ),
+                "CancelSession" => _lang.T(
+                    $"Đã phê duyệt XÓA / NGHỈ buổi học ngày {req.OriginalDate:dd/MM/yyyy} (đã gỡ {removedOldCount} lịch cũ khỏi Thời khóa biểu & thông báo tới {affectedStudents.Count} sinh viên).",
+                    $"Approved CANCEL SESSION on {req.OriginalDate:dd/MM/yyyy} (removed {removedOldCount} schedule(s) & notified {affectedStudents.Count} students)."
+                ),
+                _ => _lang.T(
+                    $"Đã phê duyệt lịch dạy bù cho GV {req.Teacher?.FullName}! ({conflictCount} lịch cá nhân bị trùng đã được đánh dấu đỏ & thông báo).",
+                    $"Approved makeup class for {req.Teacher?.FullName}! ({conflictCount} overlapping personal events flagged in red & notified)."
+                )
+            };
             return RedirectToAction(nameof(Index));
         }
 
-        // 4. ADMIN TỪ CHỐI -> MỞ KHÓA LẠI BUỔI HỌC CHO GIẢNG VIÊN KHÁC
+        // 4. ADMIN TỪ CHỐI -> MỞ KHÓA LẠI BUỔI HỌC
         [Authorize(Roles = "Admin")]
         [HttpPost]
         [ValidateAntiForgeryToken]
@@ -633,8 +915,8 @@ namespace TimetableApp.Controllers
                 _context.Notifications.Add(new AppNotification
                 {
                     UserId = teacherUser.Id,
-                    Title = "Yêu cầu dạy bù bị từ chối",
-                    Message = $"Yêu cầu dạy bù môn {req.Subject?.SubjectName} lớp {req.ClassName} ngày {req.TargetDate:dd/MM/yyyy} không được duyệt. {(string.IsNullOrEmpty(rejectReason) ? "" : $"Lý do: {rejectReason}")}",
+                    Title = "Yêu cầu đổi lịch / dạy bù bị từ chối",
+                    Message = $"Yêu cầu môn {req.Subject?.SubjectName} lớp {req.ClassName} ngày {req.TargetDate:dd/MM/yyyy} không được duyệt. {(string.IsNullOrEmpty(rejectReason) ? "" : $"Lý do: {rejectReason}")}",
                     Type = "Info",
                     RelatedUrl = "/MakeupRequests",
                     CreatedAt = DateTime.Now
@@ -642,7 +924,9 @@ namespace TimetableApp.Controllers
             }
 
             await _context.SaveChangesAsync();
-            TempData["Success"] = _lang.T("Đã từ chối yêu cầu dạy bù và mở lại khung giờ.", "Rejected makeup request and released the slot.");
+            await _audit.LogAsync("Reject", "MakeupRequest", req.Id.ToString(),
+                $"Từ chối {req.RequestType} lớp {req.ClassName} môn {req.Subject?.SubjectName} ngày {req.TargetDate:dd/MM/yyyy}. Lý do: {rejectReason ?? "-"}");
+            TempData["Success"] = _lang.T("Đã từ chối yêu cầu và mở lại khung giờ.", "Rejected request and released the slot.");
             return RedirectToAction(nameof(Index));
         }
 
@@ -658,7 +942,7 @@ namespace TimetableApp.Controllers
             {
                 req.Status = "Cancelled";
                 await _context.SaveChangesAsync();
-                TempData["Success"] = _lang.T("Đã hủy yêu cầu dạy bù.", "Cancelled makeup request.");
+                TempData["Success"] = _lang.T("Đã hủy yêu cầu.", "Cancelled request.");
             }
             return RedirectToAction(nameof(Index));
         }

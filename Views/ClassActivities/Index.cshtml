@@ -7,6 +7,7 @@
     int currentUserId = ViewBag.CurrentUserId is int uid ? uid : 0;
     var managedClassIds = ViewBag.ManagedClassIds as List<int> ?? new List<int>();
     var participantMap = ViewBag.ParticipantNameMap as Dictionary<int, string> ?? new Dictionary<int, string>();
+    var attendanceSummary = ViewBag.AttendanceSummary as Dictionary<int, (int Present, int Total)> ?? new Dictionary<int, (int Present, int Total)>();
 }
 
 <div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
@@ -53,7 +54,7 @@
                 <th>@Lang.T("Trạng thái", "Status")</th>
                 @if (canManage)
                 {
-                    <th class="text-center" style="width: 150px;">@Lang.T("Quản lý", "Manage")</th>
+                    <th class="text-center" style="width: 210px;">@Lang.T("Quản lý", "Manage")</th>
                 }
             </tr>
         </thead>
@@ -124,6 +125,10 @@
                         @if (item.Status == "Approved")
                         {
                             <span class="badge bg-success">✅ @Lang.T("Đã lên lịch", "Published")</span>
+                            if (attendanceSummary.TryGetValue(item.Id, out var sum))
+                            {
+                                <div class="mt-1"><span class="badge bg-primary-subtle text-primary border border-primary-subtle">📋 @Lang.T($"Có mặt: {sum.Present}/{sum.Total}", $"Present: {sum.Present}/{sum.Total}")</span></div>
+                            }
                         }
                         else if (item.Status == "Pending")
                         {
@@ -147,6 +152,7 @@
                                 }
                                 @if (canDeleteThis)
                                 {
+                                    <a asp-action="Attendance" asp-route-id="@item.Id" class="btn btn-outline-primary btn-sm">📋 @Lang.T("Điểm danh", "Attend")</a>
                                     <form asp-action="Delete" method="post" onsubmit="return confirm('@Lang.T("Bạn chắc chắn muốn hủy/xóa hoạt động này khỏi Thời khóa biểu?", "Remove this activity from the timetable?")');">
                                         <input type="hidden" name="id" value="@item.Id" />
                                         <button type="submit" class="btn btn-outline-danger btn-sm">🗑️ @Lang.T("Hủy", "Delete")</button>

@@ -1,0 +1,49 @@
+@model TimetableApp.Models.Semester
+
+@{
+    ViewData["Title"] = Lang.T("Thêm Học kỳ mới", "Create Semester");
+}
+
+<div class="row justify-content-center">
+    <div class="col-md-7 col-lg-6">
+        <h2 class="mt-3 text-primary fw-bold">🗓️ @Lang.T("Thêm Học kỳ mới", "Create Semester")</h2>
+        <hr />
+        <form asp-action="Create" method="post" class="card shadow-sm border-0 p-4 bg-white">
+            <div asp-validation-summary="All" class="text-danger mb-3"></div>
+            <div class="row g-3 mb-3">
+                <div class="col-md-6">
+                    <label class="form-label fw-bold">@Lang.T("Mã học kỳ", "Code") <span class="text-danger">*</span></label>
+                    <input asp-for="Code" class="form-control" placeholder="VD: HK2-2026-2027" required />
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label fw-bold">@Lang.T("Năm học", "Academic Year")</label>
+                    <input asp-for="AcademicYear" class="form-control" placeholder="VD: 2026-2027" />
+                </div>
+            </div>
+            <div class="mb-3">
+                <label class="form-label fw-bold">@Lang.T("Tên hiển thị Học kỳ", "Semester Name") <span class="text-danger">*</span></label>
+                <input asp-for="Name" class="form-control" placeholder="@Lang.T("VD: Học kỳ 2 (2026 - 2027)", "e.g. Semester 2 (2026 - 2027)")" required />
+            </div>
+            <div class="row g-3 mb-3">
+                <div class="col-md-6">
+                    <label class="form-label fw-bold">@Lang.T("Từ ngày", "Start Date")</label>
+                    <input asp-for="StartDate" type="date" class="form-control" required />
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label fw-bold">@Lang.T("Đến ngày", "End Date")</label>
+                    <input asp-for="EndDate" type="date" class="form-control" required />
+                </div>
+            </div>
+            <div class="form-check mb-3">
+                <input asp-for="IsActive" class="form-check-input" id="semActive" />
+                <label class="form-check-label fw-semibold" for="semActive">
+                    @Lang.T("Đặt làm Học kỳ đang hoạt động hiện hành", "Set as currently Active Semester")
+                </label>
+            </div>
+            <div class="d-flex gap-2">
+                <button type="submit" class="btn btn-primary fw-semibold px-4">@Lang.T("Lưu Học kỳ", "Save Semester")</button>
+                <a asp-action="Index" class="btn btn-secondary">@Lang.T("Quay lại", "Back")</a>
+            </div>
+        </form>
+    </div>
+</div>

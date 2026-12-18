@@ -1,16 +1,26 @@
 @model TimetableApp.Models.MakeupRequest
 
 @{
-    ViewData["Title"] = Lang.T("Đăng ký Dạy Bù", "Request Makeup Class");
+    ViewData["Title"] = Lang.T("Đổi lịch / Xóa buổi / Dạy bù", "Reschedule / Cancel / Makeup Class");
     bool hasAssignedSubjects = ViewBag.HasAssignedSubjects is bool b && b;
     int assignedCount = ViewBag.AssignedSubjectCount is int c ? c : 0;
     var classList = ViewBag.ClassList as List<string> ?? new List<string>();
+    var teacherSchedules = ViewBag.TeacherSchedules as List<TimetableApp.Models.Schedule> ?? new List<TimetableApp.Models.Schedule>();
+    var aiQuota = ViewBag.AiQuota as TimetableApp.Services.AiQuotaStatus;
+    string quotaBadgeText = aiQuota == null || aiQuota.IsUnlimited
+        ? Lang.T("⚡ Cache SHA-256 • AI không giới hạn", "⚡ SHA-256 Cache • Unlimited AI")
+        : Lang.T($"⚡ Cache SHA-256 • Hôm nay còn {aiQuota.Remaining}/{aiQuota.DailyLimit} lượt AI", $"⚡ SHA-256 Cache • {aiQuota.Remaining}/{aiQuota.DailyLimit} AI left today");
 }
 
 <div class="row justify-content-center">
     <div class="col-lg-11 col-xl-10">
         <div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-2 gap-2">
-            <h2 class="text-primary fw-bold mb-0">📝 @Lang.T("Đăng ký Lịch Dạy Bù", "Request Makeup Class")</h2>
+            <div>
+                <h2 class="text-primary fw-bold mb-0">🔄 @Lang.T("Đăng ký Đổi lịch, Xóa buổi & Dạy bù", "Reschedule, Cancel & Makeup Class")</h2>
+                <div class="small text-muted">
+                    @Lang.T("Hỗ trợ tự động xóa/tách lịch học cũ khi di chuyển sang buổi mới hoặc xin nghỉ, giữ chỗ FCFS và AI đọc cả 2 bảng Lịch xin nghỉ + Lịch dạy bù.", "Supports removing/splitting old sessions when rescheduling or cancelling, FCFS slot reservation, and AI reading both Cancelled + Makeup tables.")
+                </div>
+            </div>
             <a asp-action="Index" class="btn btn-outline-secondary btn-sm">@Lang.T("← Quay lại danh sách", "← Back to list")</a>
         </div>
         <hr class="mt-2 mb-3" />
@@ -21,18 +31,18 @@
         <div class="fw-bold mb-1">⚠️ @Lang.T("Bạn chưa được phân công môn học nào!", "No subjects are assigned to your profile yet!")</div>
         <div class="small">
             @Lang.T(
-                "Hệ thống chỉ cho phép đăng ký dạy bù những môn học bạn trực tiếp phụ trách. Vui lòng liên hệ Admin để gán môn học cho bạn trong mục Quản lý Môn học hoặc Giảng viên.",
-                "You can only submit makeup class requests for subjects assigned to you. Please ask Admin to assign your subjects in Subjects or Lecturers management."
+                "Hệ thống chỉ cho phép gửi yêu cầu cho các môn học bạn trực tiếp phụ trách. Vui lòng liên hệ Admin để gán môn học trong mục Môn học hoặc Giảng viên.",
+                "You can only submit requests for subjects assigned to you. Please ask Admin to assign your subjects."
             )
         </div>
     </div>
 }
 
-        @* ================= KHUNG AI ĐỌC ẢNH TIN NHẮN / ĐƠN PDF / WORD ================= *@
+        @* ================= KHUNG AI ĐỌC ẢNH TIN NHẮN / ĐƠN PDF / WORD (CẢ LỊCH CŨ & LỊCH MỚI) ================= *@
         <div class="card border-info shadow-sm mb-3 bg-white" id="aiMakeupDropZone">
             <div class="card-header bg-info-subtle text-dark fw-bold d-flex flex-wrap justify-content-between align-items-center gap-2">
-                <span>🤖 @Lang.T("AI Đọc Đơn đổi lịch dạy (PDF / Word / Ảnh) hoặc Ảnh tin nhắn (Ctrl+V)", "AI Read Makeup Request (PDF / Word / Image) or Screenshot (Ctrl+V)")</span>
-                <span class="badge bg-primary">@Lang.T("Tự động điền form & gửi nhiều buổi", "Auto-fill & Multi-session")</span>
+                <span>🤖 @Lang.T("AI Đọc Đơn đổi lịch dạy (PDF / Word / Ảnh) — tự nhận diện Lịch cũ cần xóa & Lịch mới dạy bù", "AI Read Reschedule Request (PDF / Word / Image) — detects Old Cancelled & New Makeup Sessions")</span>
+                <span class="badge bg-primary" id="mkAiQuotaBadge">@quotaBadgeText</span>
             </div>
             <div class="card-body">
                 <div class="row g-3 align-items-end">
@@ -44,7 +54,7 @@
                     <div class="col-md-5">
                         <label class="form-label small fw-bold mb-1">💬 @Lang.T("Hoặc dán tin nhắn / Ctrl+V dán ảnh", "Or paste text / Ctrl+V image")</label>
                         <textarea id="aiMakeupText" rows="1" class="form-control form-control-sm" style="min-height: 33px;"
-                                  placeholder="@Lang.T("VD: Sáng T5 25/12 bù môn Web tiết 1-4 phòng C6.306...", "Paste message text or Ctrl+V screenshot...")"></textarea>
+                                  placeholder="@Lang.T("Dán đơn xin đổi lịch (Lịch xin nghỉ + Lịch dạy bù) hoặc Ctrl+V ảnh...", "Paste reschedule message/form or Ctrl+V screenshot...")"></textarea>
                     </div>
                     <div class="col-md-2">
                         <button type="button" id="btnAiMakeupExtract" class="btn btn-primary btn-sm w-100 fw-semibold" style="height: 33px;" onclick="runAiMakeupExtract()" disabled="@(!hasAssignedSubjects)">
@@ -54,14 +64,14 @@
                 </div>
                 <div id="aiMakeupStatus" class="mt-2 small d-none"></div>
 
-                @* KHU VỰC HIỂN THỊ KHI AI ĐỌC RA NHIỀU BUỔI TỪ 1 ĐƠN PDF/WORD *@
+                @* KHU VỰC HIỂN THỊ KHI AI ĐỌC RA NHIỀU CẶP ĐỔI LỊCH TỪ 1 ĐƠN PDF/WORD *@
                 <div id="aiMultiSessionsBox" class="mt-3 d-none">
                     <div class="d-flex flex-wrap justify-content-between align-items-center mb-2 gap-2">
                         <strong class="text-success small" id="aiMultiSessionsTitle"></strong>
                         <form asp-action="CreateBatch" method="post" id="batchMakeupForm" class="d-inline">
                             <div id="batchHiddenInputs"></div>
                             <button type="submit" class="btn btn-success btn-sm fw-bold">
-                                🚀 @Lang.T("Gửi tất cả các buổi hợp lệ cùng lúc", "Submit All Valid Sessions")
+                                🚀 @Lang.T("Gửi tất cả các yêu cầu đổi/dạy bù cùng lúc", "Submit All Requests")
                             </button>
                         </form>
                     </div>
@@ -70,10 +80,10 @@
                             <thead class="table-secondary">
                                 <tr>
                                     <th>#</th>
+                                    <th>@Lang.T("Loại", "Type")</th>
                                     <th>@Lang.T("Lớp", "Class(es)")</th>
-                                    <th>@Lang.T("Môn học", "Subject")</th>
-                                    <th>@Lang.T("Ngày & Tiết", "Date & Periods")</th>
-                                    <th>@Lang.T("Phòng", "Room")</th>
+                                    <th>@Lang.T("Lịch cũ sẽ XÓA", "Old Session (Remove)")</th>
+                                    <th>@Lang.T("Lịch mới CẬP NHẬT", "New Session (Add)")</th>
                                     <th>@Lang.T("Thao tác", "Action")</th>
                                 </tr>
                             </thead>
@@ -84,11 +94,105 @@
             </div>
         </div>
 
-        @* ================= FORM ĐĂNG KÝ DẠY BÙ ================= *@
+        @* ================= FORM ĐĂNG KÝ ĐỔI LỊCH / XÓA BUỔI / DẠY BÙ ================= *@
         <form asp-action="Create" method="post" id="makeupForm" class="card shadow-sm border-0 p-4 bg-white">
             <div asp-validation-summary="All" class="text-danger fw-bold mb-3"></div>
 
-            @* PHẦN CHỌN 1 LỚP HOẶC GHÉP NHIỀU LỚP DẠY BÙ CHUNG *@
+            @* CHỌN LOẠI YÊU CẦU: ĐỔI/DI CHUYỂN | XÓA BUỔI | DẠY BÙ BỔ SUNG *@
+            <div class="card bg-light border-0 p-3 mb-3">
+                <label class="form-label fw-bold text-primary mb-2">📌 @Lang.T("Chọn hình thức cập nhật lịch dạy", "Select Schedule Action")</label>
+                <div class="row g-2">
+                    <div class="col-md-4">
+                        <label class="card p-2 border h-100 cursor-pointer" style="cursor: pointer;">
+                            <div class="form-check mb-0">
+                                <input class="form-check-input" type="radio" name="RequestType" id="rtReschedule" value="Reschedule"
+                                       checked="@(Model.RequestType == "Reschedule")" onchange="toggleRequestTypeUI()" />
+                                <span class="fw-bold text-primary">🔄 @Lang.T("Đổi / Di chuyển buổi học", "Reschedule (Move)")</span>
+                                <div class="small text-muted">@Lang.T("Xóa buổi học cũ & chuyển sang buổi dạy bù mới", "Removes old session & adds new makeup session")</div>
+                            </div>
+                        </label>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="card p-2 border h-100 cursor-pointer" style="cursor: pointer;">
+                            <div class="form-check mb-0">
+                                <input class="form-check-input" type="radio" name="RequestType" id="rtCancel" value="CancelSession"
+                                       checked="@(Model.RequestType == "CancelSession")" onchange="toggleRequestTypeUI()" />
+                                <span class="fw-bold text-danger">🗑️ @Lang.T("Xóa / Xin nghỉ buổi học", "Cancel Session")</span>
+                                <div class="small text-muted">@Lang.T("Chỉ xóa buổi học cũ ngày đó khỏi Thời khóa biểu", "Only removes the old session on that date")</div>
+                            </div>
+                        </label>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="card p-2 border h-100 cursor-pointer" style="cursor: pointer;">
+                            <div class="form-check mb-0">
+                                <input class="form-check-input" type="radio" name="RequestType" id="rtMakeupOnly" value="MakeupOnly"
+                                       checked="@(Model.RequestType == "MakeupOnly")" onchange="toggleRequestTypeUI()" />
+                                <span class="fw-bold text-success">➕ @Lang.T("Dạy bù bổ sung", "Add Makeup Only")</span>
+                                <div class="small text-muted">@Lang.T("Thêm buổi dạy bù mới, giữ nguyên mọi lịch cũ", "Adds a new makeup session without deleting any old slot")</div>
+                            </div>
+                        </label>
+                    </div>
+                </div>
+            </div>
+
+            @* PHẦN 1: BUỔI HỌC CŨ CẦN XÓA / DI CHUYỂN (HIỆN KHI RESCHEDULE HOẶC CANCELSESSSION) *@
+            <div class="card border-danger border-opacity-50 p-3 mb-3" id="oldSessionSection">
+                <div class="fw-bold text-danger mb-2">🗑️ @Lang.T("Thông tin Buổi học CŨ cần xóa / di chuyển khỏi Thời khóa biểu", "Old Session to Remove / Move")</div>
+
+                @if (teacherSchedules.Any())
+                {
+                    <div class="mb-3">
+                        <label class="form-label small fw-bold mb-1">⚡ @Lang.T("Chọn nhanh từ các buổi dạy hiện có của bạn (tự điền lớp, môn, tiết, phòng):", "Quick-pick from your existing schedule:")</label>
+                        <select id="quickOldScheduleSelect" class="form-select form-select-sm" onchange="applyQuickOldSchedule(this)">
+                            <option value="">@Lang.T("-- Chọn buổi học cần xóa / dời (hoặc tự nhập ngày/tiết bên dưới) --", "-- Select an existing session (or enter below) --")</option>
+                            @foreach (var s in teacherSchedules)
+                            {
+                                var dateInfo = s.StartDate.HasValue
+                                    ? (s.EndDate.HasValue && s.EndDate.Value.Date == s.StartDate.Value.Date
+                                        ? s.StartDate.Value.ToString("dd/MM/yyyy")
+                                        : $"{s.StartDate.Value:dd/MM/yyyy}→{s.EndDate?.ToString("dd/MM/yyyy") ?? "..."}")
+                                    : Lang.T("Hàng tuần", "Weekly");
+                                var defaultPickDate = s.StartDate.HasValue ? s.StartDate.Value.ToString("yyyy-MM-dd") : "";
+                                <option value="@s.ScheduleId"
+                                        data-classes="@s.ClassName"
+                                        data-subject-id="@s.SubjectId"
+                                        data-start="@s.StartPeriod"
+                                        data-end="@s.EndPeriod"
+                                        data-room="@(s.Room?.RoomName ?? "")"
+                                        data-date="@defaultPickDate">
+                                    [@Lang.DayName(s.DayOfWeek) | @dateInfo | T@(s.StartPeriod)-@(s.EndPeriod)] @s.ClassName — @s.Subject?.SubjectName (P. @s.Room?.RoomName)
+                                </option>
+                            }
+                        </select>
+                    </div>
+                }
+
+                <input type="hidden" asp-for="OriginalScheduleId" id="mkOrigScheduleId" />
+
+                <div class="row g-2 align-items-end">
+                    <div class="col-md-3">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Ngày buổi học cũ", "Original Date") <span class="text-danger">*</span></label>
+                        <input asp-for="OriginalDate" id="mkOrigDate" type="date" class="form-control form-control-sm" />
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Từ tiết cũ", "Old Start")</label>
+                        <select asp-for="OriginalStartPeriod" id="mkOrigStart" class="form-select form-select-sm" asp-items="ViewBag.OrigStartPeriod"></select>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Đến tiết cũ", "Old End")</label>
+                        <select asp-for="OriginalEndPeriod" id="mkOrigEnd" class="form-select form-select-sm" asp-items="ViewBag.OrigEndPeriod"></select>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-bold mb-1">@Lang.T("Phòng cũ (tùy chọn)", "Old Room")</label>
+                        <input asp-for="OriginalRoomName" id="mkOrigRoom" class="form-control form-control-sm" placeholder="VD: C6.602" />
+                    </div>
+                </div>
+                <div class="form-text text-muted mt-1">
+                    @Lang.T("Khi Admin duyệt, hệ thống chỉ xóa/tách đúng buổi học ngày này (các tuần khác của lịch cố định vẫn giữ nguyên).", "On approval, only this specific date is removed/split; other recurring weeks stay intact.")
+                </div>
+            </div>
+
+            @* PHẦN 2: CHỌN 1 LỚP HOẶC GHÉP NHIỀU LỚP & MÔN HỌC *@
             <div class="card border-primary border-opacity-25 p-3 mb-3">
                 <div class="d-flex justify-content-between align-items-center mb-1">
                     <label class="form-label fw-bold text-primary mb-0">
@@ -96,15 +200,8 @@
                     </label>
                     <span id="mergeCountBadge" class="badge bg-warning text-dark d-none"></span>
                 </div>
-                <div class="form-text mb-2">
-                    @Lang.T(
-                        "Tick chọn 1 lớp hoặc nhiều lớp (2, 3, 4+ lớp) để dạy bù ghép chung cùng phòng học, hoặc nhập tên lớp mới bên dưới.",
-                        "Check 1 or multiple classes (2, 3, 4+ classes) to schedule a combined makeup session, or type a class name below."
-                    )
-                </div>
 
                 <input type="hidden" asp-for="ClassName" id="MakeupClassNameHidden" />
-
                 <div id="makeupClassChips" class="d-flex flex-wrap gap-2 mb-2"></div>
 
                 @if (classList.Any())
@@ -113,7 +210,7 @@
                         <input type="text" id="classFilterInput" class="form-control form-control-sm mb-2"
                                placeholder="🔍 @Lang.T("Tìm nhanh tên lớp...", "Quick search class...")"
                                oninput="filterClassCheckboxes()" />
-                        <div class="border rounded p-2 bg-light" style="max-height: 150px; overflow-y: auto;" id="classCheckboxList">
+                        <div class="border rounded p-2 bg-light" style="max-height: 140px; overflow-y: auto;" id="classCheckboxList">
                             <div class="row g-1">
                                 @foreach (var cls in classList)
                                 {
@@ -131,78 +228,82 @@
                 }
 
                 <div class="input-group input-group-sm">
-                    <input type="text"
-                           id="customClassInput"
-                           class="form-control"
-                           placeholder="@Lang.T("Hoặc nhập thêm lớp khác (VD: CNTT K24B) rồi bấm + Thêm", "Or type another class name and click + Add")" />
+                    <input type="text" id="customClassInput" class="form-control"
+                           placeholder="@Lang.T("Hoặc nhập thêm lớp khác rồi bấm + Ghép thêm lớp", "Or type another class name and click + Add")" />
                     <button type="button" class="btn btn-outline-primary fw-semibold" onclick="addCustomClass()">
                         @Lang.T("+ Ghép thêm lớp", "+ Add Class")
                     </button>
                 </div>
             </div>
 
-            <div class="row">
-                <div class="col-md-6 mb-3">
-                    <label class="form-label fw-bold d-flex justify-content-between align-items-center">
+            <div class="row g-3 mb-3 align-items-end">
+                <div class="col-md-6">
+                    <label class="form-label fw-bold d-flex justify-content-between align-items-center mb-1">
                         <span>@Lang.T("Môn học bạn phụ trách", "Your Assigned Subject") <span class="text-danger">*</span></span>
                         <span class="badge bg-info text-dark">@assignedCount @Lang.T("môn", "subj")</span>
                     </label>
                     <select asp-for="SubjectId" id="mkSubjectId" class="form-select" asp-items="ViewBag.Subjects" required disabled="@(!hasAssignedSubjects)"></select>
-                    <div class="form-text text-muted">
-                        @Lang.T("Danh sách tự động lọc theo các môn bạn đang giảng dạy.", "Automatically filtered to subjects assigned to you.")
-                    </div>
                 </div>
-
-                <div class="col-md-6 mb-3">
-                    <label class="form-label fw-bold">@Lang.T("Phòng học", "Room") <span class="text-danger">*</span></label>
-                    <select asp-for="RoomId" id="mkRoomId" class="form-select" asp-items="ViewBag.Rooms" required></select>
+                <div class="col-md-6">
+                    <label class="form-label fw-bold mb-1">@Lang.T("Lý do / Ghi chú", "Reason / Note")</label>
+                    <input asp-for="Reason" id="mkReason" class="form-control" placeholder="@Lang.T("VD: Đi dự hội thảo, bù buổi nghỉ lễ...", "e.g. Conference, holiday makeup...")" />
                 </div>
             </div>
 
-            <div class="row">
-                <div class="col-md-6 mb-3">
-                    <label class="form-label fw-bold">@Lang.T("Ngày dạy bù", "Makeup Date") <span class="text-danger">*</span></label>
-                    <input asp-for="TargetDate" id="mkTargetDate" type="date" class="form-control" required />
-                    <div class="form-text text-muted">
-                        @Lang.T("Hỗ trợ tất cả các ngày từ Thứ 2 đến Chủ nhật.", "Supports all days from Monday to Sunday.")
-                    </div>
-                </div>
-            </div>
+            @* PHẦN 3: BUỔI DẠY BÙ MỚI (ẨN KHI CHỌN CANCELSESSSION) *@
+            <div class="card border-success border-opacity-50 p-3 mb-3" id="newSessionSection">
+                <div class="fw-bold text-success mb-2">✨ @Lang.T("Thông tin Buổi dạy bù MỚI sẽ cập nhật lên Thời khóa biểu", "New Makeup Session to Add")</div>
 
-            <div class="card bg-light border-0 p-3 mb-3">
-                <div class="mb-2">
-                    <span class="small fw-bold text-secondary me-2">@Lang.T("Chọn nhanh khung tiết phổ biến:", "Quick select popular slots:")</span>
-                    <div class="btn-group btn-group-sm flex-wrap gap-1 mt-1">
-                        <button type="button" class="btn btn-outline-primary" onclick="setRange(1, 4)">@Lang.T("Sáng (1→4)", "AM (1→4)")</button>
-                        <button type="button" class="btn btn-outline-primary" onclick="setRange(1, 5)">@Lang.T("Sáng (1→5)", "AM (1→5)")</button>
-                        <button type="button" class="btn btn-outline-info text-dark" onclick="setRange(6, 9)">@Lang.T("Chiều (6→9)", "PM (6→9)")</button>
-                        <button type="button" class="btn btn-outline-info text-dark" onclick="setRange(6, 10)">@Lang.T("Chiều (6→10)", "PM (6→10)")</button>
-                        <button type="button" class="btn btn-outline-dark" onclick="setRange(11, 13)">@Lang.T("Tối (11→13)", "Eve (11→13)")</button>
-                    </div>
-                </div>
-                <div class="row">
-                    <div class="col-6">
-                        <label class="form-label fw-bold small">@Lang.T("Từ tiết", "Start Period")</label>
-                        <select asp-for="StartPeriod" id="mkStart" class="form-select" asp-items="ViewBag.StartPeriod" onchange="syncMkEnd()"></select>
-                    </div>
-                    <div class="col-6">
-                        <label class="form-label fw-bold small">@Lang.T("Đến tiết", "End Period")</label>
-                        <select asp-for="EndPeriod" id="mkEnd" class="form-select" asp-items="ViewBag.EndPeriod"></select>
-                    </div>
-                </div>
-                <div class="form-text text-muted mt-1">
-                    @Lang.T("Nếu dạy lẻ (VD: 2 tiết), giảng viên tự chọn Từ tiết – Đến tiết ở 2 ô bên trên.", "For partial sessions (e.g. 2 periods), select Start and End periods manually above.")
-                </div>
-            </div>
+                @* Tra cứu nhanh phòng trống Blazor Server — bấm vào phòng tự điền Ngày, Tiết & Phòng học mới *@
+                <component type="typeof(TimeTableApp.Components.FreeRoomFinder)"
+                           render-mode="ServerPrerendered"
+                           param-IsEnglish="@Lang.IsEnglish"
+                           param-TargetRoomSelectId="@("mkRoomId")"
+                           param-TargetDateInputId="@("mkTargetDate")"
+                           param-TargetStartSelectId="@("mkStart")"
+                           param-TargetEndSelectId="@("mkEnd")"
+                           param-DefaultStartPeriod="1"
+                           param-DefaultEndPeriod="4"
+                           param-DefaultDateOffsetDays="2" />
 
-            <div class="mb-3">
-                <label class="form-label fw-bold">@Lang.T("Lý do / Ghi chú", "Reason / Note")</label>
-                <input asp-for="Reason" id="mkReason" class="form-control" placeholder="@Lang.T("VD: Bù buổi nghỉ ngày lễ...", "e.g. Makeup for holiday...")" />
+                <div class="row g-3 mb-3 align-items-end">
+                    <div class="col-md-6">
+                        <label class="form-label fw-bold mb-1">@Lang.T("Ngày dạy bù mới", "New Makeup Date") <span class="text-danger">*</span></label>
+                        <input asp-for="TargetDate" id="mkTargetDate" type="date" class="form-control" />
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label fw-bold mb-1">@Lang.T("Phòng học mới", "New Room") <span class="text-danger">*</span></label>
+                        <select asp-for="RoomId" id="mkRoomId" class="form-select" asp-items="ViewBag.Rooms"></select>
+                    </div>
+                </div>
+
+                <div class="bg-light rounded p-3">
+                    <div class="mb-2">
+                        <span class="small fw-bold text-secondary me-2">@Lang.T("Chọn nhanh khung tiết phổ biến:", "Quick select popular slots:")</span>
+                        <div class="btn-group btn-group-sm flex-wrap gap-1 mt-1">
+                            <button type="button" class="btn btn-outline-primary" onclick="setRange(1, 4)">@Lang.T("Sáng (1→4)", "AM (1→4)")</button>
+                            <button type="button" class="btn btn-outline-primary" onclick="setRange(1, 5)">@Lang.T("Sáng (1→5)", "AM (1→5)")</button>
+                            <button type="button" class="btn btn-outline-info text-dark" onclick="setRange(6, 9)">@Lang.T("Chiều (6→9)", "PM (6→9)")</button>
+                            <button type="button" class="btn btn-outline-info text-dark" onclick="setRange(6, 10)">@Lang.T("Chiều (6→10)", "PM (6→10)")</button>
+                            <button type="button" class="btn btn-outline-dark" onclick="setRange(11, 13)">@Lang.T("Tối (11→13)", "Eve (11→13)")</button>
+                        </div>
+                    </div>
+                    <div class="row g-2">
+                        <div class="col-6">
+                            <label class="form-label fw-bold small mb-1">@Lang.T("Từ tiết mới", "New Start Period")</label>
+                            <select asp-for="StartPeriod" id="mkStart" class="form-select" asp-items="ViewBag.StartPeriod" onchange="syncMkEnd()"></select>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label fw-bold small mb-1">@Lang.T("Đến tiết mới", "New End Period")</label>
+                            <select asp-for="EndPeriod" id="mkEnd" class="form-select" asp-items="ViewBag.EndPeriod"></select>
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <div class="d-flex gap-2">
-                <button type="submit" class="btn btn-warning fw-semibold px-4" disabled="@(!hasAssignedSubjects)">
-                    @Lang.T("Gửi yêu cầu giữ chỗ dạy bù", "Submit Makeup Request")
+                <button type="submit" id="btnSubmitMakeup" class="btn btn-warning fw-semibold px-4" disabled="@(!hasAssignedSubjects)">
+                    @Lang.T("Gửi yêu cầu đổi lịch / dạy bù", "Submit Request")
                 </button>
                 <a asp-action="Index" class="btn btn-secondary">@Lang.T("Quay lại", "Back")</a>
             </div>
@@ -220,6 +321,49 @@
         const mergedLabelPrefix = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Lang.T("👥 Ghép ", "👥 Merged ")));
         const mergedLabelSuffix = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Lang.T(" lớp", " classes")));
 
+        function toggleRequestTypeUI() {
+            const rt = document.querySelector('input[name="RequestType"]:checked')?.value || 'MakeupOnly';
+            const oldSec = document.getElementById('oldSessionSection');
+            const newSec = document.getElementById('newSessionSection');
+            const origDate = document.getElementById('mkOrigDate');
+            const targetDate = document.getElementById('mkTargetDate');
+            const roomSel = document.getElementById('mkRoomId');
+
+            const showOld = (rt === 'Reschedule' || rt === 'CancelSession');
+            const showNew = (rt === 'Reschedule' || rt === 'MakeupOnly');
+
+            if (oldSec) oldSec.classList.toggle('d-none', !showOld);
+            if (newSec) newSec.classList.toggle('d-none', !showNew);
+            if (origDate) origDate.required = showOld;
+            if (targetDate) targetDate.required = showNew;
+            if (roomSel) roomSel.required = showNew;
+        }
+
+        function applyQuickOldSchedule(sel) {
+            const opt = sel.options[sel.selectedIndex];
+            if (!opt || !opt.value) {
+                document.getElementById('mkOrigScheduleId').value = '';
+                return;
+            }
+            document.getElementById('mkOrigScheduleId').value = opt.value;
+            const clsRaw = opt.getAttribute('data-classes') || '';
+            if (clsRaw) {
+                mkClasses = clsRaw.split(/[,;+]/).map(x => x.trim()).filter(Boolean);
+                syncCheckboxesFromState();
+                renderMkChips();
+            }
+            const sid = opt.getAttribute('data-subject-id');
+            if (sid) document.getElementById('mkSubjectId').value = sid;
+            const sp = opt.getAttribute('data-start');
+            const ep = opt.getAttribute('data-end');
+            if (sp) document.getElementById('mkOrigStart').value = sp;
+            if (ep) document.getElementById('mkOrigEnd').value = ep;
+            const rm = opt.getAttribute('data-room') || '';
+            document.getElementById('mkOrigRoom').value = rm;
+            const dt = opt.getAttribute('data-date');
+            if (dt) document.getElementById('mkOrigDate').value = dt;
+        }
+
         function initMkClasses() {
             const hidden = document.getElementById('MakeupClassNameHidden');
             if (hidden && hidden.value) {
@@ -232,6 +376,7 @@
             }
             syncCheckboxesFromState();
             renderMkChips();
+            toggleRequestTypeUI();
         }
 
         function syncCheckboxesFromState() {
@@ -243,9 +388,7 @@
         function toggleClassCheckbox(cb) {
             const val = cb.value.trim();
             if (cb.checked) {
-                if (!mkClasses.some(x => x.toLowerCase() === val.toLowerCase())) {
-                    mkClasses.push(val);
-                }
+                if (!mkClasses.some(x => x.toLowerCase() === val.toLowerCase())) mkClasses.push(val);
             } else {
                 mkClasses = mkClasses.filter(x => x.toLowerCase() !== val.toLowerCase());
             }
@@ -257,9 +400,7 @@
             if (!input || !input.value.trim()) return;
             input.value.split(/[,;+]/).forEach(part => {
                 const t = part.trim();
-                if (t && !mkClasses.some(x => x.toLowerCase() === t.toLowerCase())) {
-                    mkClasses.push(t);
-                }
+                if (t && !mkClasses.some(x => x.toLowerCase() === t.toLowerCase())) mkClasses.push(t);
             });
             input.value = '';
             syncCheckboxesFromState();
@@ -338,12 +479,9 @@
         function syncMkEnd() {
             const s = document.getElementById('mkStart');
             const e = document.getElementById('mkEnd');
-            if (s && e && parseInt(e.value) < parseInt(s.value)) {
-                e.value = s.value;
-            }
+            if (s && e && parseInt(e.value) < parseInt(s.value)) e.value = s.value;
         }
 
-        // Hỗ trợ Ctrl+V dán trực tiếp ảnh chụp màn hình vào khu vực AI
         document.getElementById('aiMakeupDropZone')?.addEventListener('paste', function (e) {
             const items = e.clipboardData?.items || [];
             for (const item of items) {
@@ -361,20 +499,25 @@
 
         function applyMakeupSessionToForm(sess) {
             if (!sess) return;
+            const rt = sess.requestType || 'MakeupOnly';
+            const radio = document.querySelector(`input[name="RequestType"][value="${rt}"]`);
+            if (radio) radio.checked = true;
+            toggleRequestTypeUI();
+
             if (Array.isArray(sess.classes) && sess.classes.length > 0) {
                 mkClasses = [...sess.classes];
                 syncCheckboxesFromState();
                 renderMkChips();
             }
-            if (sess.subjectId) {
-                document.getElementById('mkSubjectId').value = sess.subjectId;
-            }
-            if (sess.roomId) {
-                document.getElementById('mkRoomId').value = sess.roomId;
-            }
-            if (sess.targetDate) {
-                document.getElementById('mkTargetDate').value = sess.targetDate;
-            }
+            if (sess.subjectId) document.getElementById('mkSubjectId').value = sess.subjectId;
+            if (sess.originalDate) document.getElementById('mkOrigDate').value = sess.originalDate;
+            if (sess.originalStartPeriod) document.getElementById('mkOrigStart').value = sess.originalStartPeriod;
+            if (sess.originalEndPeriod) document.getElementById('mkOrigEnd').value = sess.originalEndPeriod;
+            document.getElementById('mkOrigRoom').value = sess.originalRoomName || '';
+            document.getElementById('mkOrigScheduleId').value = '';
+
+            if (sess.roomId) document.getElementById('mkRoomId').value = sess.roomId;
+            if (sess.targetDate) document.getElementById('mkTargetDate').value = sess.targetDate;
             if (sess.startPeriod) document.getElementById('mkStart').value = sess.startPeriod;
             if (sess.endPeriod) document.getElementById('mkEnd').value = sess.endPeriod;
             if (sess.reason) document.getElementById('mkReason').value = sess.reason;
@@ -398,16 +541,22 @@
 
             btn.disabled = true;
             statusEl.className = 'mt-2 alert alert-info py-2 small';
-            statusEl.textContent = '⏳ Đang đọc và phân tích ảnh/file...';
+            statusEl.textContent = '⏳ Đang đọc và phân tích ảnh/đơn đổi lịch...';
             statusEl.classList.remove('d-none');
 
             try {
                 const resp = await fetch('@Url.Action("ExtractFromMedia", "MakeupRequests")', { method: 'POST', body: fd });
                 const data = await resp.json();
 
+                const qBadge = document.getElementById('mkAiQuotaBadge');
+                if (qBadge && typeof data.dailyLimit === 'number' && data.dailyLimit > 0) {
+                    const rem = Math.max(0, data.dailyLimit - (data.usedToday || 0));
+                    qBadge.textContent = `⚡ Cache SHA-256 • Hôm nay còn ${rem}/${data.dailyLimit} lượt AI`;
+                }
+
                 if (!data.success || !data.sessions || data.sessions.length === 0) {
                     statusEl.className = 'mt-2 alert alert-warning py-2 small';
-                    statusEl.textContent = '⚠️ ' + (data.errorMessage || 'Không đọc được lịch dạy bù.');
+                    statusEl.textContent = '⚠️ ' + (data.errorMessage || 'Không đọc được lịch đổi/dạy bù.');
                     document.getElementById('aiMultiSessionsBox').classList.add('d-none');
                     return;
                 }
@@ -417,7 +566,7 @@
 
                 let msg = data.message;
                 if (aiExtractedSessions[0].subjectNotAssignedWarning) {
-                    msg += ' ⚠️ Lưu ý: Môn học trong file có thể chưa khớp môn bạn phụ trách, hãy kiểm tra lại ô Môn học!';
+                    msg += ' ⚠️ Lưu ý: Môn học trong file có thể chưa khớp môn bạn phụ trách, hãy kiểm tra lại!';
                 }
                 statusEl.className = 'mt-2 alert alert-success py-2 small fw-semibold';
                 statusEl.textContent = msg;
@@ -425,7 +574,7 @@
                 const multiBox = document.getElementById('aiMultiSessionsBox');
                 if (aiExtractedSessions.length > 1) {
                     document.getElementById('aiMultiSessionsTitle').textContent =
-                        `📚 Phát hiện ${aiExtractedSessions.length} buổi dạy bù trong đơn (đã điền sẵn buổi #1 vào form bên dưới, hoặc bấm gửi tất cả):`;
+                        `📚 Phát hiện ${aiExtractedSessions.length} mục đổi/dạy bù (đã điền sẵn mục #1 vào form bên dưới, hoặc bấm gửi tất cả):`;
                     const tbody = document.getElementById('aiMultiSessionsBody');
                     const hiddenDiv = document.getElementById('batchHiddenInputs');
                     tbody.innerHTML = '';
@@ -433,14 +582,27 @@
 
                     aiExtractedSessions.forEach((s, i) => {
                         const clsText = (s.classes || []).join(', ');
+                        const rt = s.requestType || 'MakeupOnly';
+                        const typeBadge = rt === 'Reschedule'
+                            ? '<span class="badge bg-primary">🔄 Đổi lịch</span>'
+                            : (rt === 'CancelSession'
+                                ? '<span class="badge bg-danger">🗑️ Xóa buổi</span>'
+                                : '<span class="badge bg-success">➕ Dạy bù</span>');
+                        const oldHtml = s.originalDate
+                            ? `<span class="text-danger text-decoration-line-through">${s.originalDate} (T${s.originalStartPeriod || '?'}→${s.originalEndPeriod || '?'}${s.originalRoomName ? ', ' + s.originalRoomName : ''})</span>`
+                            : '<span class="text-muted">-</span>';
+                        const newHtml = rt === 'CancelSession'
+                            ? '<span class="text-muted">(Chỉ xóa)</span>'
+                            : `<strong class="text-success">${s.targetDate || ''} (T${s.startPeriod}→${s.endPeriod}, ${s.roomName || '-'})</strong>`;
+
                         const tr = document.createElement('tr');
                         tr.innerHTML = `
                             <td>${i + 1}</td>
+                            <td>${typeBadge}</td>
                             <td><span class="badge bg-primary">${clsText || '-'}</span></td>
-                            <td class="small fw-semibold">${s.subjectName || '-'}</td>
-                            <td class="small text-nowrap">${s.targetDate || ''} (Tiết ${s.startPeriod}→${s.endPeriod})</td>
-                            <td><span class="badge bg-success">${s.roomName || '-'}</span></td>
-                            <td><button type="button" class="btn btn-outline-primary btn-sm py-0" onclick="applyMakeupSessionToForm(aiExtractedSessions[${i}])">Điền vào form</button></td>`;
+                            <td class="small">${oldHtml}</td>
+                            <td class="small">${newHtml}</td>
+                            <td><button type="button" class="btn btn-outline-primary btn-sm py-0" onclick="applyMakeupSessionToForm(aiExtractedSessions[${i}])">Điền</button></td>`;
                         tbody.appendChild(tr);
 
                         const addH = (name, val) => {
@@ -450,9 +612,14 @@
                             inp.value = val ?? '';
                             hiddenDiv.appendChild(inp);
                         };
+                        addH(`sessions[${i}].RequestType`, rt);
                         addH(`sessions[${i}].ClassName`, clsText);
                         addH(`sessions[${i}].SubjectId`, s.subjectId || document.getElementById('mkSubjectId').value);
-                        addH(`sessions[${i}].RoomId`, s.roomId || document.getElementById('mkRoomId').value);
+                        addH(`sessions[${i}].OriginalDate`, s.originalDate || '');
+                        addH(`sessions[${i}].OriginalStartPeriod`, s.originalStartPeriod || '');
+                        addH(`sessions[${i}].OriginalEndPeriod`, s.originalEndPeriod || '');
+                        addH(`sessions[${i}].OriginalRoomName`, s.originalRoomName || '');
+                        addH(`sessions[${i}].RoomId`, rt === 'CancelSession' ? '' : (s.roomId || document.getElementById('mkRoomId').value));
                         addH(`sessions[${i}].TargetDate`, s.targetDate);
                         addH(`sessions[${i}].StartPeriod`, s.startPeriod);
                         addH(`sessions[${i}].EndPeriod`, s.endPeriod);

@@ -321,3 +321,58 @@ h2 {
   border-color: #38bdf8;
   font-weight: 700;
 }
+
+/* ==================== CHẾ ĐỘ IN ẤN / LƯU PDF THỜI KHÓA BIỂU ==================== */
+@media print {
+  @page {
+    size: landscape;
+    margin: 8mm;
+  }
+
+  header,
+  footer,
+  .tt-navbar,
+  .tt-footer,
+  .tt-no-print,
+  .tt-tomorrow-banner,
+  #winterSnowCanvas,
+  .btn,
+  .modal,
+  .alert {
+    display: none !important;
+  }
+
+  body,
+  html {
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 10px !important;
+  }
+
+  .tt-main-container {
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .d-none.d-lg-block {
+    display: block !important;
+  }
+
+  .d-lg-none {
+    display: none !important;
+  }
+
+  table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+
+  th,
+  td {
+    border: 1px solid #94a3b8 !important;
+    padding: 3px !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}

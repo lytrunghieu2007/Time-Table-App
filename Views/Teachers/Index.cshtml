@@ -4,14 +4,77 @@
     ViewData["Title"] = Lang.T("Giảng viên", "Teachers");
     var accounts = ViewBag.TeacherAccounts as Dictionary<int, string> ?? new Dictionary<int, string>();
     var homerooms = ViewBag.HomeroomMap as Dictionary<int, string> ?? new Dictionary<int, string>();
+    var departments = ViewBag.Departments as List<string> ?? new List<string>();
+    var birthYears = ViewBag.BirthYears as List<int> ?? new List<int>();
+    string searchVal = ViewBag.Search as string ?? "";
+    string selectedDept = ViewBag.SelectedDepartment as string ?? "";
+    int? selectedYear = ViewBag.SelectedBirthYear as int?;
+    string sortOrder = ViewBag.SortOrder as string ?? "name_asc";
+    int totalCount = ViewBag.TotalCount is int tc ? tc : Model.Count();
+    int filteredCount = ViewBag.FilteredCount is int fc ? fc : Model.Count();
 }
 
 <div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
-    <h2 class="text-primary mb-0">@Lang.T("Danh sách Giảng viên", "Lecturers / Teachers")</h2>
+    <div>
+        <h2 class="text-primary mb-0">👨‍🏫 @Lang.T("Danh sách Giảng viên", "Lecturers / Teachers")</h2>
+        <div class="small text-muted">
+            @Lang.T($"Hiển thị {filteredCount} / {totalCount} giảng viên (mặc định sắp xếp tên A → Z tiếng Việt).", $"Showing {filteredCount} / {totalCount} lecturer(s) (sorted A → Z).")
+        </div>
+    </div>
     @if (User.IsInRole("Admin"))
     {
         <a asp-action="Create" class="btn btn-primary">@Lang.T("+ Thêm giảng viên & Tạo tài khoản", "+ Add Lecturer & Account")</a>
     }
+</div>
+
+@* THANH TÌM KIẾM & LỌC GIẢNG VIÊN (KHOA/VIỆN, NĂM SINH, SẮP XẾP A-Z) *@
+<div class="card shadow-sm border-0 mb-3 bg-white">
+    <div class="card-body py-3">
+        <form asp-action="Index" method="get" class="row g-2 align-items-end">
+            <div class="col-md-4 col-lg-4">
+                <label class="form-label small fw-bold mb-1">🔍 @Lang.T("Tìm kiếm giảng viên", "Search Lecturer")</label>
+                <input type="text" name="search" value="@searchVal" class="form-control form-control-sm"
+                       placeholder="@Lang.T("Nhập họ tên, email, môn dạy...", "Name, email, assigned subject...")" />
+            </div>
+            <div class="col-md-3 col-lg-3">
+                <label class="form-label small fw-bold mb-1">🏛️ @Lang.T("Khoa / Viện", "Department")</label>
+                <select name="department" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="">@Lang.T("-- Tất cả Khoa / Viện --", "-- All Departments --")</option>
+                    @foreach (var dept in departments)
+                    {
+                        <option value="@dept" selected="@(string.Equals(selectedDept, dept, StringComparison.OrdinalIgnoreCase))">@dept</option>
+                    }
+                </select>
+            </div>
+            <div class="col-6 col-md-2 col-lg-2">
+                <label class="form-label small fw-bold mb-1">🎂 @Lang.T("Năm sinh", "Birth Year")</label>
+                <select name="birthYear" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="">@Lang.T("-- Tất cả --", "-- All --")</option>
+                    @foreach (var yr in birthYears)
+                    {
+                        <option value="@yr" selected="@(selectedYear == yr)">@yr</option>
+                    }
+                    <option value="-1" selected="@(selectedYear == -1)">@Lang.T("Chưa cập nhật", "Not set")</option>
+                </select>
+            </div>
+            <div class="col-6 col-md-3 col-lg-2">
+                <label class="form-label small fw-bold mb-1">🔤 @Lang.T("Sắp xếp", "Sort By")</label>
+                <select name="sortOrder" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="name_asc" selected="@(sortOrder == "name_asc")">@Lang.T("Tên A → Z", "Name A → Z")</option>
+                    <option value="name_desc" selected="@(sortOrder == "name_desc")">@Lang.T("Tên Z → A", "Name Z → A")</option>
+                    <option value="year_asc" selected="@(sortOrder == "year_asc")">@Lang.T("Năm sinh tăng", "Birth year ↑")</option>
+                    <option value="year_desc" selected="@(sortOrder == "year_desc")">@Lang.T("Năm sinh giảm", "Birth year ↓")</option>
+                </select>
+            </div>
+            <div class="col-12 col-lg-1 d-flex gap-1">
+                <button type="submit" class="btn btn-primary btn-sm flex-grow-1">@Lang.T("Lọc", "Go")</button>
+                @if (!string.IsNullOrWhiteSpace(searchVal) || !string.IsNullOrWhiteSpace(selectedDept) || selectedYear.HasValue || sortOrder != "name_asc")
+                {
+                    <a asp-action="Index" class="btn btn-outline-secondary btn-sm" title="@Lang.T("Xóa bộ lọc", "Reset")">↺</a>
+                }
+            </div>
+        </form>
+    </div>
 </div>
 
 @if (TempData["Success"] != null)
@@ -33,7 +96,8 @@
     <table class="table table-bordered table-hover table-striped align-middle mb-0">
         <thead class="table-dark">
             <tr>
-                <th style="min-width: 165px;">@Lang.T("Họ và tên", "Full Name")</th>
+                <th style="width: 48px;">#</th>
+                <th style="min-width: 165px;">@Lang.T("Họ và tên (A → Z)", "Full Name (A → Z)")</th>
                 <th class="text-nowrap" style="width: 110px;">@Lang.T("Ngày sinh", "DOB")</th>
                 <th style="min-width: 200px;">Email</th>
                 <th style="min-width: 185px;">@Lang.T("Khoa / Viện", "Department")</th>
@@ -47,12 +111,22 @@
             </tr>
         </thead>
         <tbody>
+            @if (!Model.Any())
+            {
+                <tr>
+                    <td colspan="@(User.IsInRole("Admin") ? 9 : 8)" class="text-center text-muted py-4">
+                        @Lang.T("Không tìm thấy giảng viên nào phù hợp với điều kiện lọc.", "No lecturers match your search/filter criteria.")
+                    </td>
+                </tr>
+            }
+            @{ int tIdx = 1; }
             @foreach (var item in Model)
             {
                 bool hasAcc = accounts.TryGetValue(item.TeacherId, out var accUser);
                 bool hasHomeroom = homerooms.TryGetValue(item.TeacherId, out var hrClasses);
                 var taughtSubjects = item.TeacherSubjects.Where(ts => ts.Subject != null).Select(ts => ts.Subject!).OrderBy(s => s.SubjectName).ToList();
                 <tr>
+                    <td class="text-muted small">@(tIdx++)</td>
                     <td class="fw-bold">@item.FullName</td>
                     <td class="text-nowrap">@(item.DateOfBirth?.ToString("dd/MM/yyyy") ?? "-")</td>
                     <td class="text-break">@item.Email</td>

@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using System.Text.Json;
 using TimetableApp.Data;
 using TimetableApp.Models;
@@ -9,7 +10,7 @@ using TimetableApp.Services;
 
 namespace TimetableApp.Controllers
 {
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Teacher")]
     public class ClassesController : Controller
     {
         private readonly TimetableContext _context;
@@ -17,19 +18,22 @@ namespace TimetableApp.Controllers
         private readonly AiStudentImportService _studentImport;
         private readonly IConfiguration _config;
         private readonly IWebHostEnvironment _env;
+        private readonly AuditLogService _audit;
 
         public ClassesController(
             TimetableContext context,
             LanguageService lang,
             AiStudentImportService studentImport,
             IConfiguration config,
-            IWebHostEnvironment env)
+            IWebHostEnvironment env,
+            AuditLogService audit)
         {
             _context = context;
             _lang = lang;
             _studentImport = studentImport;
             _config = config;
             _env = env;
+            _audit = audit;
         }
 
         private void PopulateApiKeyState()
@@ -90,6 +94,7 @@ namespace TimetableApp.Controllers
         }
 
         // 1. DANH SÁCH LỚP HỌC + SĨ SỐ + GVCN + LỚP TRƯỞNG / BÍ THƯ
+        [Authorize(Roles = "Admin")]
         public async Task<IActionResult> Index()
         {
             await SyncUnlinkedStudentsAsync();
@@ -104,6 +109,7 @@ namespace TimetableApp.Controllers
         }
 
         // 2. TẠO LỚP MỚI
+        [Authorize(Roles = "Admin")]
         [HttpGet]
         public async Task<IActionResult> Create()
         {
@@ -111,6 +117,7 @@ namespace TimetableApp.Controllers
             return View();
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> Create(SchoolClass schoolClass)
@@ -135,6 +142,7 @@ namespace TimetableApp.Controllers
         }
 
         // 3. QUẢN LÝ CHI TIẾT LỚP: SĨ SỐ, CHỈ ĐỊNH GVCN, LỚP TRƯỞNG & BÍ THƯ
+        [Authorize(Roles = "Admin")]
         [HttpGet]
         public async Task<IActionResult> Manage(int id)
         {
@@ -142,10 +150,13 @@ namespace TimetableApp.Controllers
 
             var schoolClass = await _context.Classes
                 .Include(c => c.HomeroomTeacher)
-                .Include(c => c.Students.OrderBy(s => s.FullName))
+                .Include(c => c.Students)
                 .FirstOrDefaultAsync(c => c.ClassId == id);
 
             if (schoolClass == null) return NotFound();
+
+            // Sắp xếp danh sách sinh viên chuẩn A-B-C theo Tên (và Họ đệm) tiếng Việt
+            schoolClass.Students = schoolClass.Students.OrderByVietnameseName();
 
             ViewBag.Teachers = new SelectList(
                 await _context.Teachers.OrderBy(t => t.FullName).ToListAsync(),
@@ -156,6 +167,7 @@ namespace TimetableApp.Controllers
             return View(schoolClass);
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> AssignRoles(int classId, string classCode, string? department, int? homeroomTeacherId, int? monitorUserId, int? secretaryUserId)
@@ -186,6 +198,7 @@ namespace TimetableApp.Controllers
         }
 
         // 4. XÓA LỚP
+        [Authorize(Roles = "Admin")]
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> Delete(int id)
@@ -201,6 +214,7 @@ namespace TimetableApp.Controllers
         }
 
         // =================== 5. AI IMPORT DANH SÁCH LỚP & TỰ CẤP TÀI KHOẢN SINH VIÊN ===================
+        [Authorize(Roles = "Admin")]
         [HttpGet]
         public async Task<IActionResult> ImportStudents(int? targetClassId = null)
         {
@@ -217,6 +231,7 @@ namespace TimetableApp.Controllers
             return View();
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpGet]
         public IActionResult DownloadStudentTemplate()
         {
@@ -224,6 +239,7 @@ namespace TimetableApp.Controllers
             return File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Mau_DanhSachSinhVien.xlsx");
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> ParseStudentsExcel(
@@ -280,13 +296,16 @@ namespace TimetableApp.Controllers
                 .Select(c => c.ClassCode)
                 .ToListAsync();
 
+            int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var uid);
             var result = await _studentImport.ParseStudentExcelAsync(
                 fileBytes,
                 excelFile.FileName,
                 existingClassCodes,
                 targetClass?.ClassCode,
                 emailDomain,
-                geminiApiKey);
+                geminiApiKey,
+                uid,
+                User.FindFirstValue(ClaimTypes.Role));
 
             if (!string.IsNullOrEmpty(result.ErrorMessage))
             {
@@ -376,6 +395,7 @@ namespace TimetableApp.Controllers
             }
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpPost]
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> ConfirmImportStudents(
@@ -572,6 +592,7 @@ namespace TimetableApp.Controllers
             return View("ImportStudents");
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpPost]
         [ValidateAntiForgeryToken]
         public IActionResult ExportProvisionedAccounts(string? provisionedJson)
@@ -595,6 +616,302 @@ namespace TimetableApp.Controllers
             var bytes = _studentImport.BuildProvisionedAccountsExcel(accounts);
             var fileName = $"DanhSachTaiKhoanSV_{DateTime.Now:yyyyMMdd_HHmm}.xlsx";
             return File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+        }
+
+        // =================== 6. DUYỆT SINH VIÊN ĐĂNG KÝ & CHỈNH SỬA HỒ SƠ SINH VIÊN (GVCN LỚP ĐÓ & ADMIN) ===================
+        private async Task<List<SchoolClass>> GetManageableClassesForStudentProfileAsync()
+        {
+            if (User.IsInRole("Admin"))
+            {
+                return await _context.Classes
+                    .Include(c => c.HomeroomTeacher)
+                    .OrderBy(c => c.ClassCode)
+                    .ToListAsync();
+            }
+
+            int.TryParse(User.FindFirstValue("TeacherId"), out var teacherId);
+            if (teacherId <= 0) return new List<SchoolClass>();
+
+            return await _context.Classes
+                .Include(c => c.HomeroomTeacher)
+                .Where(c => c.HomeroomTeacherId == teacherId)
+                .OrderBy(c => c.ClassCode)
+                .ToListAsync();
+        }
+
+        private async Task<bool> CanManageStudentAsync(User student)
+        {
+            if (student.Role != "Student") return false;
+            if (User.IsInRole("Admin")) return true;
+
+            if (User.IsInRole("Teacher"))
+            {
+                int.TryParse(User.FindFirstValue("TeacherId"), out var teacherId);
+                if (teacherId <= 0 || !student.ClassId.HasValue) return false;
+                var cls = await _context.Classes.FindAsync(student.ClassId.Value);
+                return cls != null && cls.HomeroomTeacherId == teacherId;
+            }
+            return false;
+        }
+
+        // 6a. Màn hình Duyệt sinh viên đăng ký + Danh sách SV lớp chủ nhiệm để chỉnh sửa hồ sơ
+        [Authorize(Roles = "Admin,Teacher")]
+        [HttpGet]
+        public async Task<IActionResult> StudentApprovals(int? classId = null)
+        {
+            await SyncUnlinkedStudentsAsync();
+            var allowedClasses = await GetManageableClassesForStudentProfileAsync();
+            var allowedIds = allowedClasses.Select(c => c.ClassId).ToList();
+
+            var studentsQuery = _context.Users
+                .Include(u => u.SchoolClass)
+                .Where(u => u.Role == "Student");
+
+            if (!User.IsInRole("Admin"))
+            {
+                studentsQuery = studentsQuery.Where(u => u.ClassId.HasValue && allowedIds.Contains(u.ClassId.Value));
+            }
+
+            if (classId.HasValue && classId.Value > 0)
+            {
+                if (!User.IsInRole("Admin") && !allowedIds.Contains(classId.Value)) return Forbid();
+                studentsQuery = studentsQuery.Where(u => u.ClassId == classId.Value);
+            }
+
+            var allVisibleStudents = await studentsQuery.ToListAsync();
+
+            var pendingStudents = allVisibleStudents
+                .Where(u => string.Equals(u.ApprovalStatus, "Pending", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(u => u.RegisteredAt ?? DateTime.MaxValue)
+                .ToList();
+
+            var approvedStudents = allVisibleStudents
+                .Where(u => string.Equals(u.ApprovalStatus, "Approved", StringComparison.OrdinalIgnoreCase))
+                .OrderByVietnameseName();
+
+            var rejectedStudents = allVisibleStudents
+                .Where(u => string.Equals(u.ApprovalStatus, "Rejected", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(u => u.RegisteredAt ?? DateTime.MinValue)
+                .ToList();
+
+            ViewBag.AllowedClasses = allowedClasses;
+            ViewBag.SelectedClassId = classId ?? 0;
+            ViewBag.PendingStudents = pendingStudents;
+            ViewBag.ApprovedStudents = approvedStudents;
+            ViewBag.RejectedStudents = rejectedStudents;
+            ViewBag.IsAdmin = User.IsInRole("Admin");
+
+            return View();
+        }
+
+        // 6b. GVCN / Admin DUYỆT sinh viên vào lớp
+        [Authorize(Roles = "Admin,Teacher")]
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> ApproveStudent(int userId, string? returnUrl = null)
+        {
+            var student = await _context.Users
+                .Include(u => u.SchoolClass)
+                .FirstOrDefaultAsync(u => u.Id == userId);
+            if (student == null) return NotFound();
+            if (!await CanManageStudentAsync(student)) return Forbid();
+
+            int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var approverId);
+            student.ApprovalStatus = "Approved";
+            student.RejectionReason = null;
+            student.ApprovedByUserId = approverId;
+            student.ApprovedAt = DateTime.Now;
+
+            var clsCode = student.SchoolClass?.ClassCode ?? student.ClassName ?? "";
+            var approverRoleLabel = User.IsInRole("Admin") ? "Admin" : "GVCN";
+
+            _context.Notifications.Add(new AppNotification
+            {
+                UserId = student.Id,
+                Title = $"✅ Tài khoản của bạn đã được duyệt vào lớp {clsCode}",
+                Message = $"{approverRoleLabel} đã xác nhận hồ sơ sinh viên của bạn. Chào mừng bạn đến với TimeTableApp!",
+                Type = "Info",
+                RelatedUrl = "/Schedules",
+                CreatedAt = DateTime.Now
+            });
+
+            await _context.SaveChangesAsync();
+            await _audit.LogAsync("ApproveStudent", "User", student.Id.ToString(),
+                $"{approverRoleLabel} duyệt tài khoản sinh viên {student.FullName} ({student.Username}) vào lớp {clsCode}.");
+
+            TempData["Success"] = _lang.T(
+                $"Đã phê duyệt sinh viên {student.FullName} ({student.Username}) vào lớp {clsCode}!",
+                $"Approved student {student.FullName} ({student.Username}) into class {clsCode}!"
+            );
+
+            if (!string.IsNullOrWhiteSpace(returnUrl) && Url.IsLocalUrl(returnUrl)) return Redirect(returnUrl);
+            return RedirectToAction(nameof(StudentApprovals));
+        }
+
+        // 6c. GVCN / Admin TỪ CHỐI đăng ký sinh viên
+        [Authorize(Roles = "Admin,Teacher")]
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> RejectStudent(int userId, string? reason, string? returnUrl = null)
+        {
+            var student = await _context.Users
+                .Include(u => u.SchoolClass)
+                .FirstOrDefaultAsync(u => u.Id == userId);
+            if (student == null) return NotFound();
+            if (!await CanManageStudentAsync(student)) return Forbid();
+
+            int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var approverId);
+            student.ApprovalStatus = "Rejected";
+            student.RejectionReason = string.IsNullOrWhiteSpace(reason)
+                ? _lang.T("Thông tin không khớp danh sách lớp.", "Information does not match class roster.")
+                : reason.Trim();
+            student.ApprovedByUserId = approverId;
+            student.ApprovedAt = DateTime.Now;
+
+            await _context.SaveChangesAsync();
+            var clsCode = student.SchoolClass?.ClassCode ?? student.ClassName ?? "";
+            var approverRoleLabel = User.IsInRole("Admin") ? "Admin" : "GVCN";
+            await _audit.LogAsync("RejectStudent", "User", student.Id.ToString(),
+                $"{approverRoleLabel} từ chối đăng ký sinh viên {student.FullName} ({student.Username}) lớp {clsCode}. Lý do: {student.RejectionReason}");
+
+            TempData["Success"] = _lang.T(
+                $"Đã từ chối yêu cầu đăng ký của {student.FullName} ({student.Username}).",
+                $"Rejected registration of {student.FullName} ({student.Username})."
+            );
+
+            if (!string.IsNullOrWhiteSpace(returnUrl) && Url.IsLocalUrl(returnUrl)) return Redirect(returnUrl);
+            return RedirectToAction(nameof(StudentApprovals));
+        }
+
+        // 6d. GVCN (đúng lớp) / Admin CHỈNH SỬA HỒ SƠ CÁ NHÂN SINH VIÊN (GET)
+        [Authorize(Roles = "Admin,Teacher")]
+        [HttpGet]
+        public async Task<IActionResult> EditStudentProfile(int userId, string? returnUrl = null)
+        {
+            var student = await _context.Users
+                .Include(u => u.SchoolClass)
+                .FirstOrDefaultAsync(u => u.Id == userId);
+            if (student == null) return NotFound();
+            if (!await CanManageStudentAsync(student)) return Forbid();
+
+            ViewBag.IsAdmin = User.IsInRole("Admin");
+            ViewBag.ReturnUrl = returnUrl;
+            if (User.IsInRole("Admin"))
+            {
+                ViewBag.AllClasses = new SelectList(
+                    await _context.Classes.OrderBy(c => c.ClassCode).ToListAsync(),
+                    "ClassId", "ClassCode", student.ClassId);
+            }
+            return View(student);
+        }
+
+        // 6e. GVCN (đúng lớp) / Admin LƯU CHỈNH SỬA HỒ SƠ CÁ NHÂN SINH VIÊN (POST)
+        [Authorize(Roles = "Admin,Teacher")]
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> EditStudentProfile(
+            int userId,
+            string fullName,
+            DateTime? dateOfBirth,
+            string? gender,
+            string? schoolEmail,
+            int? classId,
+            string? approvalStatus,
+            string? returnUrl = null)
+        {
+            var student = await _context.Users
+                .Include(u => u.SchoolClass)
+                .FirstOrDefaultAsync(u => u.Id == userId);
+            if (student == null) return NotFound();
+            if (!await CanManageStudentAsync(student)) return Forbid();
+
+            bool isAdmin = User.IsInRole("Admin");
+            fullName = (fullName ?? string.Empty).Trim();
+            schoolEmail = (schoolEmail ?? string.Empty).Trim();
+
+            string? err = null;
+            if (string.IsNullOrWhiteSpace(fullName))
+            {
+                err = _lang.T("Họ và tên không được để trống!", "Full name cannot be empty!");
+            }
+            else if (!string.IsNullOrWhiteSpace(schoolEmail))
+            {
+                var parts = schoolEmail.Split('@');
+                if (parts.Length != 2 || string.IsNullOrWhiteSpace(parts[0]) || !parts[1].Contains('.'))
+                {
+                    err = _lang.T("Định dạng email trường không hợp lệ!", "Invalid school email format!");
+                }
+                else
+                {
+                    var emailLower = schoolEmail.ToLower();
+                    bool taken = await _context.Users.AnyAsync(u =>
+                        u.Id != student.Id &&
+                        ((u.SchoolEmail != null && u.SchoolEmail.ToLower() == emailLower) ||
+                         u.Username.ToLower() == emailLower));
+                    if (taken)
+                    {
+                        err = _lang.T("Email trường này đã thuộc về tài khoản khác!", "This school email is already used by another account!");
+                    }
+                }
+            }
+
+            if (err != null)
+            {
+                ViewBag.Error = err;
+                ViewBag.IsAdmin = isAdmin;
+                ViewBag.ReturnUrl = returnUrl;
+                student.FullName = fullName;
+                student.DateOfBirth = dateOfBirth?.Date;
+                student.Gender = gender;
+                student.SchoolEmail = schoolEmail;
+                if (isAdmin)
+                {
+                    ViewBag.AllClasses = new SelectList(
+                        await _context.Classes.OrderBy(c => c.ClassCode).ToListAsync(),
+                        "ClassId", "ClassCode", classId ?? student.ClassId);
+                }
+                return View(student);
+            }
+
+            var oldSummary = $"{student.FullName} | {student.SchoolEmail} | {student.ClassName}";
+            student.FullName = fullName;
+            student.DateOfBirth = dateOfBirth?.Date;
+            student.Gender = string.IsNullOrWhiteSpace(gender) ? student.Gender : gender.Trim();
+            student.SchoolEmail = string.IsNullOrWhiteSpace(schoolEmail) ? null : schoolEmail;
+
+            // Chỉ Admin mới có quyền chuyển lớp hoặc thay đổi trạng thái phê duyệt trực tiếp từ form chỉnh sửa
+            if (isAdmin)
+            {
+                if (classId.HasValue && classId.Value > 0 && classId.Value != student.ClassId)
+                {
+                    var newCls = await _context.Classes.FindAsync(classId.Value);
+                    if (newCls != null)
+                    {
+                        student.ClassId = newCls.ClassId;
+                        student.ClassName = newCls.ClassCode;
+                    }
+                }
+                if (approvalStatus is "Approved" or "Pending" or "Rejected")
+                {
+                    student.ApprovalStatus = approvalStatus;
+                }
+            }
+
+            await _context.SaveChangesAsync();
+
+            var editorRole = isAdmin ? "Admin" : "GVCN";
+            await _audit.LogAsync("UpdateStudentProfile", "User", student.Id.ToString(),
+                $"{editorRole} cập nhật hồ sơ SV ({student.Username}): [{oldSummary}] → [{student.FullName} | {student.SchoolEmail} | {student.ClassName}].");
+
+            TempData["Success"] = _lang.T(
+                $"Đã cập nhật hồ sơ sinh viên {student.FullName} ({student.Username}) thành công!",
+                $"Updated student profile for {student.FullName} ({student.Username})!"
+            );
+
+            if (!string.IsNullOrWhiteSpace(returnUrl) && Url.IsLocalUrl(returnUrl)) return Redirect(returnUrl);
+            return isAdmin && student.ClassId.HasValue
+                ? RedirectToAction(nameof(Manage), new { id = student.ClassId.Value })
+                : RedirectToAction(nameof(StudentApprovals));
         }
     }
 }
