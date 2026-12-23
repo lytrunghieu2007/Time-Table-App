@@ -17,7 +17,15 @@ public class RoomsController : Controller
     // GET: ROOMS
     public async Task<IActionResult> Index()    
     {
-        return View(await _context.Rooms.ToListAsync());
+        return View(await _context.Rooms.OrderBy(r => r.RoomName).ToListAsync());
+    }
+
+    // GET: ROOMS/LiveMap (Sơ đồ phòng học trực tiếp bằng Blazor Interactive Server)
+    [Authorize(Roles = "Admin,Teacher")]
+    [HttpGet]
+    public IActionResult LiveMap()
+    {
+        return View();
     }
 
     // GET: ROOMS/Details/5

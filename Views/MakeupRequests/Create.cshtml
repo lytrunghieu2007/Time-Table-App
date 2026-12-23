@@ -6,6 +6,7 @@
     int assignedCount = ViewBag.AssignedSubjectCount is int c ? c : 0;
     var classList = ViewBag.ClassList as List<string> ?? new List<string>();
     var teacherSchedules = ViewBag.TeacherSchedules as List<TimetableApp.Models.Schedule> ?? new List<TimetableApp.Models.Schedule>();
+    int.TryParse(User.FindFirst("TeacherId")?.Value, out var currentTeacherId);
     var aiQuota = ViewBag.AiQuota as TimetableApp.Services.AiQuotaStatus;
     string quotaBadgeText = aiQuota == null || aiQuota.IsUnlimited
         ? Lang.T("⚡ Cache SHA-256 • AI không giới hạn", "⚡ SHA-256 Cache • Unlimited AI")
@@ -42,7 +43,17 @@
         <div class="card border-info shadow-sm mb-3 bg-white" id="aiMakeupDropZone">
             <div class="card-header bg-info-subtle text-dark fw-bold d-flex flex-wrap justify-content-between align-items-center gap-2">
                 <span>🤖 @Lang.T("AI Đọc Đơn đổi lịch dạy (PDF / Word / Ảnh) — tự nhận diện Lịch cũ cần xóa & Lịch mới dạy bù", "AI Read Reschedule Request (PDF / Word / Image) — detects Old Cancelled & New Makeup Sessions")</span>
-                <span class="badge bg-primary" id="mkAiQuotaBadge">@quotaBadgeText</span>
+                <div class="d-flex gap-1 align-items-center flex-wrap">
+                    @if (ViewBag.HasAiApiKey == true)
+                    {
+                        <span class="badge bg-success">🟢 @Lang.T("Gemini AI Sẵn sàng", "Gemini AI Active")</span>
+                    }
+                    else
+                    {
+                        <span class="badge bg-secondary">⚪ @Lang.T("Chế độ đọc nội bộ", "Local Parser Mode")</span>
+                    }
+                    <span class="badge bg-primary" id="mkAiQuotaBadge">@quotaBadgeText</span>
+                </div>
             </div>
             <div class="card-body">
                 <div class="row g-3 align-items-end">
@@ -253,6 +264,13 @@
             @* PHẦN 3: BUỔI DẠY BÙ MỚI (ẨN KHI CHỌN CANCELSESSSION) *@
             <div class="card border-success border-opacity-50 p-3 mb-3" id="newSessionSection">
                 <div class="fw-bold text-success mb-2">✨ @Lang.T("Thông tin Buổi dạy bù MỚI sẽ cập nhật lên Thời khóa biểu", "New Makeup Session to Add")</div>
+
+                @* Trợ lý Blazor Tìm buổi TRỐNG CHUNG (Cả Lớp + Giảng viên + Phòng rảnh & không dính FCFS) *@
+                <component type="typeof(TimeTableApp.Components.SmartSlotAssistant)"
+                           render-mode="ServerPrerendered"
+                           param-TeacherId="@currentTeacherId"
+                           param-IsEnglish="@Lang.IsEnglish"
+                           param-InitialClass="@Model.ClassName" />
 
                 @* Tra cứu nhanh phòng trống Blazor Server — bấm vào phòng tự điền Ngày, Tiết & Phòng học mới *@
                 <component type="typeof(TimeTableApp.Components.FreeRoomFinder)"

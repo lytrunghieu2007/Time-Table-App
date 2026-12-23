@@ -26,13 +26,16 @@
             )
         </div>
     </div>
-    <div class="d-flex gap-2 align-items-center">
+    <div class="d-flex gap-2 align-items-center flex-wrap">
         @if (hasSavedKey)
         {
-            <span class="badge bg-success-subtle text-success border border-success py-2 px-2">
-                🔑 @Lang.T($"Đã lưu Gemini Key ({ViewBag.MaskedApiKey})", $"Gemini Key Saved ({ViewBag.MaskedApiKey})")
+            <span class="badge bg-success-subtle text-success border border-success py-2 px-2" id="savedKeyTopBadge">
+                🟢 @Lang.T($"Gemini AI Sẵn sàng ({ViewBag.MaskedApiKey} • {ViewBag.ActiveGeminiModel})", $"Gemini AI Ready ({ViewBag.MaskedApiKey} • {ViewBag.ActiveGeminiModel})")
             </span>
         }
+        <button type="button" class="btn btn-outline-primary btn-sm fw-semibold" id="btnQuickTestAiTop" onclick="testGeminiConnection()">
+            🔌 @Lang.T("Kiểm tra kết nối AI", "Test Gemini API")
+        </button>
         <a asp-action="DownloadTemplate" class="btn btn-outline-success btn-sm fw-semibold">
             📥 @Lang.T("Tải file Excel mẫu (.xlsx)", "Download Sample Excel (.xlsx)")
         </a>
@@ -85,12 +88,17 @@
                             <label class="form-label small fw-bold mb-1">
                                 Gemini API Key (@Lang.T("hỗ trợ mã mới AQ.... và mã cũ AIza...", "supports AQ.... & AIza..."))
                             </label>
-                            <input type="password" name="apiKey" class="form-control form-control-sm"
-                                   placeholder="@(hasSavedKey ? Lang.T("Đã lưu sẵn Key trên máy (để trống để dùng Key đã lưu)", "Using saved key (leave blank to keep)") : "AQ.Ab8... hoặc AIza...")" />
+                            <div class="input-group input-group-sm">
+                                <input type="password" name="apiKey" id="geminiApiKeyInput" class="form-control"
+                                       placeholder="@(hasSavedKey ? Lang.T("Đã lưu sẵn Key trên máy (để trống để dùng Key đã lưu)", "Using saved key (leave blank to keep)") : "AQ.Ab8... hoặc AIza...")" />
+                                <button type="button" class="btn btn-outline-primary fw-semibold" onclick="testGeminiConnection()">
+                                    🔌 @Lang.T("Lưu & Test kết nối", "Save & Test")
+                                </button>
+                            </div>
                             <div class="form-check mt-1">
                                 <input class="form-check-input" type="checkbox" name="saveApiKey" value="true" id="saveKeyCheck" checked />
                                 <label class="form-check-label small text-secondary" for="saveKeyCheck">
-                                    @Lang.T("Lưu lại Key trên máy này (appsettings.Local.json — không bị đẩy lên Git)", "Save key locally on this PC (git-ignored)")
+                                    @Lang.T("Lưu lại Key trên máy này (appsettings.Local.json — nạp nóng ngay, không đẩy lên Git)", "Save key locally on this PC (git-ignored)")
                                 </label>
                             </div>
                         </div>
@@ -106,6 +114,8 @@
         </div>
     </form>
 
+    <div id="geminiTestResultBox" class="alert d-none mt-2 mb-0 py-2 small"></div>
+
     @if (hasSavedKey)
     {
         <form asp-action="SaveApiKey" method="post" class="mt-2">
@@ -116,6 +126,38 @@
         </form>
     }
 </div>
+
+<script>
+    async function testGeminiConnection() {
+        const box = document.getElementById('geminiTestResultBox');
+        const keyInput = document.getElementById('geminiApiKeyInput');
+        const saveCheck = document.getElementById('saveKeyCheck');
+        const tokenEl = document.querySelector('input[name="__RequestVerificationToken"]');
+
+        box.className = 'alert alert-info mt-2 mb-0 py-2 small';
+        box.textContent = '⏳ Đang kiểm tra kết nối trực tiếp tới máy chủ Google Gemini AI...';
+
+        const fd = new FormData();
+        if (keyInput && keyInput.value.trim()) fd.append('apiKey', keyInput.value.trim());
+        fd.append('saveApiKey', saveCheck && saveCheck.checked ? 'true' : 'false');
+        if (tokenEl) fd.append('__RequestVerificationToken', tokenEl.value);
+
+        try {
+            const resp = await fetch('@Url.Action("TestApiKey", "ExcelImport")', { method: 'POST', body: fd });
+            const data = await resp.json();
+            if (data.success) {
+                box.className = 'alert alert-success mt-2 mb-0 py-2 small fw-semibold';
+                box.textContent = '✅ ' + data.message;
+            } else {
+                box.className = 'alert alert-danger mt-2 mb-0 py-2 small fw-semibold';
+                box.textContent = '❌ ' + data.message;
+            }
+        } catch (err) {
+            box.className = 'alert alert-danger mt-2 mb-0 py-2 small';
+            box.textContent = '❌ Lỗi khi gọi kiểm tra kết nối: ' + err;
+        }
+    }
+</script>
 
 @if (previewRows != null)
 {

@@ -327,7 +327,7 @@ namespace TimetableApp.Controllers
 
         // 1. HIỂN THỊ LƯỚI THỜI KHÓA BIỂU 3 BUỔI (SÁNG - CHIỀU - TỐI), LỌC HỌC KỲ, LỊCH CÁ NHÂN & HOẠT ĐỘNG LỚP
         [Authorize]
-        public async Task<IActionResult> Index(string? className, int? teacherId, int? roomId, int? semesterId, DateTime? weekDate, bool viewAll = false)
+        public async Task<IActionResult> Index(string? className, int? teacherId, int? roomId, int? semesterId, DateTime? weekDate, bool viewAll = false, string? viewMode = null)
         {
             var data = await LoadFilteredTimetableAsync(className, teacherId, roomId, semesterId, weekDate, viewAll);
 
@@ -338,6 +338,9 @@ namespace TimetableApp.Controllers
             bool isTeacher = User.IsInRole("Teacher");
             bool isStudent = User.IsInRole("Student");
             string? studentClass = User.FindFirstValue("ClassName");
+
+            bool hasSpecificFilter = !string.IsNullOrWhiteSpace(className) || teacherId.HasValue || roomId.HasValue;
+            bool adminSummaryMode = isAdmin && !hasSpecificFilter && !string.Equals(viewMode, "detail", StringComparison.OrdinalIgnoreCase);
 
             bool isClassLeader = false;
             if (isStudent && currentUserId > 0)
@@ -373,6 +376,10 @@ namespace TimetableApp.Controllers
             ViewBag.IsTeacher = isTeacher;
             ViewBag.IsStudent = isStudent;
             ViewBag.IsClassLeader = isClassLeader;
+            ViewBag.AdminSummaryMode = adminSummaryMode;
+            ViewBag.HasSpecificFilter = hasSpecificFilter;
+            ViewBag.ViewMode = adminSummaryMode ? "summary" : "detail";
+            ViewBag.TotalRoomsCount = await _context.Rooms.CountAsync();
             ViewBag.StudentClass = studentClass;
             ViewBag.ClassList = await GetAllDistinctClassesAsync();
             ViewBag.SelectedClass = className;
@@ -398,6 +405,142 @@ namespace TimetableApp.Controllers
             }
 
             return View(data.Schedules);
+        }
+
+        private static string ExtractBuildingName(string? roomName)
+        {
+            if (string.IsNullOrWhiteSpace(roomName)) return "Khác";
+            var clean = roomName.Trim().ToUpperInvariant();
+            var dotIdx = clean.IndexOf('.');
+            if (dotIdx > 0 && dotIdx <= 4) return clean.Substring(0, dotIdx);
+            if (clean.Length >= 2 && char.IsLetter(clean[0]) && char.IsDigit(clean[1])) return clean.Substring(0, 2);
+            return "Khác";
+        }
+
+        // 1d. TRANG CHI TIẾT & THỐNG KÊ TẤT CẢ CÁC LỚP HỌC TRONG 1 BUỔI CỤ THỂ (SÁNG / CHIỀU / TỐI / CẢ NGÀY)
+        [Authorize(Roles = "Admin,Teacher")]
+        [HttpGet]
+        public async Task<IActionResult> SessionDetails(DateTime? date, string session = "Morning", int? semesterId = null, string? building = null, string? q = null)
+        {
+            var targetDate = (date ?? DateTime.Today).Date;
+            int vnDay = targetDate.DayOfWeek == System.DayOfWeek.Sunday ? 8 : (int)targetDate.DayOfWeek + 1;
+
+            string normSession = (session ?? "Morning").Trim() switch
+            {
+                var s when s.Equals("Afternoon", StringComparison.OrdinalIgnoreCase) => "Afternoon",
+                var s when s.Equals("Evening", StringComparison.OrdinalIgnoreCase) => "Evening",
+                var s when s.Equals("All", StringComparison.OrdinalIgnoreCase) => "All",
+                _ => "Morning"
+            };
+
+            var (minP, maxP) = normSession switch
+            {
+                "Morning" => (1, 5),
+                "Afternoon" => (6, 10),
+                "Evening" => (11, 15),
+                _ => (1, 15)
+            };
+
+            var semesters = await _context.Semesters
+                .OrderByDescending(s => s.IsActive)
+                .ThenByDescending(s => s.StartDate)
+                .ToListAsync();
+            var activeSem = semesters.FirstOrDefault(s => s.IsActive) ?? semesters.FirstOrDefault();
+            int selectedSemId = semesterId ?? activeSem?.SemesterId ?? 0;
+
+            var schedQuery = _context.Schedules
+                .Include(s => s.Subject)
+                .Include(s => s.Teacher)
+                .Include(s => s.Room)
+                .Include(s => s.Semester)
+                .Where(s => s.DayOfWeek == vnDay && s.StartPeriod <= maxP && s.EndPeriod >= minP);
+
+            if (selectedSemId > 0)
+            {
+                schedQuery = schedQuery.Where(s => s.SemesterId == selectedSemId || s.SemesterId == null);
+            }
+
+            var allDaySessionSchedules = (await schedQuery.ToListAsync())
+                .Where(s => (!s.StartDate.HasValue || targetDate >= s.StartDate.Value.Date) &&
+                            (!s.EndDate.HasValue || targetDate <= s.EndDate.Value.Date))
+                .OrderBy(s => s.Room?.RoomName ?? "ZZZ")
+                .ThenBy(s => s.StartPeriod)
+                .ThenBy(s => s.ClassName)
+                .ToList();
+
+            var allDaySessionActivities = await _context.ClassActivityRequests
+                .Include(a => a.Room)
+                .Include(a => a.SchoolClass)
+                .Where(a => a.Status == "Approved" && a.TargetDate == targetDate && a.StartPeriod <= maxP && a.EndPeriod >= minP)
+                .OrderBy(a => a.StartPeriod)
+                .ToListAsync();
+
+            var buildingCounts = allDaySessionSchedules
+                .GroupBy(s => ExtractBuildingName(s.Room?.RoomName))
+                .OrderBy(g => g.Key)
+                .ToDictionary(g => g.Key, g => g.Count());
+
+            var filteredSchedules = allDaySessionSchedules.AsEnumerable();
+            if (!string.IsNullOrWhiteSpace(building) && !building.Equals("All", StringComparison.OrdinalIgnoreCase))
+            {
+                var bTrim = building.Trim();
+                filteredSchedules = filteredSchedules.Where(s =>
+                    string.Equals(ExtractBuildingName(s.Room?.RoomName), bTrim, StringComparison.OrdinalIgnoreCase));
+            }
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                var term = q.Trim();
+                filteredSchedules = filteredSchedules.Where(s =>
+                    s.ClassName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                    (s.Subject?.SubjectName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    (s.Subject?.SubjectCode?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    (s.Teacher?.FullName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    (s.Room?.RoomName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false));
+            }
+            var finalSchedules = filteredSchedules.ToList();
+
+            var allRooms = await _context.Rooms.OrderBy(r => r.RoomName).ToListAsync();
+            var busyRoomIds = allDaySessionSchedules.Select(s => s.RoomId)
+                .Concat(allDaySessionActivities.Where(a => a.RoomId.HasValue).Select(a => a.RoomId!.Value))
+                .ToHashSet();
+            var freeRooms = allRooms.Where(r => !busyRoomIds.Contains(r.RoomId)).ToList();
+
+            var periods = await _context.Periods.OrderBy(p => p.PeriodNumber).ToListAsync();
+            var distinctClassCount = allDaySessionSchedules
+                .SelectMany(s => s.GetClassList())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count();
+
+            ViewBag.TargetDate = targetDate;
+            ViewBag.VnDay = vnDay;
+            ViewBag.Session = normSession;
+            ViewBag.MinPeriod = minP;
+            ViewBag.MaxPeriod = maxP;
+            ViewBag.SelectedSemesterId = selectedSemId;
+            ViewBag.Semesters = semesters;
+            ViewBag.SelectedBuilding = building ?? "All";
+            ViewBag.Query = q;
+            ViewBag.BuildingCounts = buildingCounts;
+            ViewBag.TotalSessionSchedules = allDaySessionSchedules.Count;
+            ViewBag.DistinctClassCount = distinctClassCount;
+            ViewBag.MakeupCount = allDaySessionSchedules.Count(s => s.ScheduleType == "Makeup");
+            ViewBag.CombinedClassCount = allDaySessionSchedules.Count(s => s.IsCombinedClass);
+            ViewBag.Activities = allDaySessionActivities;
+            ViewBag.AllRoomsCount = allRooms.Count;
+            ViewBag.BusyRoomsCount = busyRoomIds.Count;
+            ViewBag.FreeRooms = freeRooms;
+            ViewBag.Periods = periods;
+            ViewBag.IsAdmin = User.IsInRole("Admin");
+
+            return View(finalSchedules);
+        }
+
+        // 1e. TRANG TỐI ƯU XẾP LỊCH & GHÉP KHE TIẾT TRỐNG (SỐ PHÒNG < SỐ LỚP - BLAZOR SERVER)
+        [Authorize(Roles = "Admin")]
+        [HttpGet]
+        public IActionResult AutoOptimize()
+        {
+            return View();
         }
 
         // 1b. XUẤT THỜI KHÓA BIỂU RA FILE EXCEL (.xlsx) — 2 SHEET (LƯỚI TUẦN + DANH SÁCH CHI TIẾT)

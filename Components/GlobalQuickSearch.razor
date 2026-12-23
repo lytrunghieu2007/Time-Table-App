@@ -1,0 +1,268 @@
+@inject IDbContextFactory<TimetableContext> DbFactory
+
+<button type="button"
+        class="btn btn-outline-secondary btn-sm text-nowrap"
+        title="@(IsEnglish ? "Quick Global Search (Classes, Students, Lecturers, Rooms)" : "Tìm nhanh toàn hệ thống (Lớp, SV mã DTC, GV, Phòng, Môn)")"
+        @onclick="OpenModal">
+    🔍
+</button>
+
+@if (_open)
+{
+    <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(15, 23, 42, 0.55);" @onclick="CloseModal">
+        <div class="modal-dialog modal-lg modal-dialog-scrollable" style="margin-top: 6vh;" @onclick:stopPropagation="true">
+            <div class="modal-content shadow-lg border-0">
+                <div class="modal-header bg-primary text-white py-2">
+                    <h6 class="modal-title fw-bold mb-0">
+                        🔍 @(IsEnglish ? "Live Global Search (Blazor Server)" : "Tìm kiếm Nhanh Toàn hệ thống (Blazor Server)")
+                    </h6>
+                    <button type="button" class="btn-close btn-close-white" @onclick="CloseModal"></button>
+                </div>
+                <div class="modal-body p-3">
+                    <div class="input-group mb-3">
+                        <span class="input-group-text bg-light">🔍</span>
+                        <input type="text"
+                               class="form-control"
+                               placeholder="@(IsEnglish ? "Type class (KTPM K24A), DTC student code, lecturer, room (C6.301), subject..." : "Gõ tên lớp (CNTT K24A), mã SV (DTC...), tên giảng viên, phòng (C6.301), môn học...")"
+                               value="@_query"
+                               @oninput="OnQueryInputAsync"
+                               autofocus />
+                        @if (!string.IsNullOrEmpty(_query))
+                        {
+                            <button type="button" class="btn btn-outline-secondary" @onclick="ClearQuery">✕</button>
+                        }
+                    </div>
+
+                    @if (string.IsNullOrWhiteSpace(_query) || _query.Trim().Length < 2)
+                    {
+                        <div class="text-center text-muted small py-3">
+                            💡 @(IsEnglish
+                                ? "Enter at least 2 characters to search live across classes, rooms, lecturers, subjects & students."
+                                : "Nhập ít nhất 2 ký tự để tìm tức thì theo Lớp, Phòng (C2/C3/C5/C6), Giảng viên, Môn học và Sinh viên mã DTC (không cần tải lại trang).")
+                        </div>
+                    }
+                    else if (_searching)
+                    {
+                        <div class="text-center text-muted small py-3">⏳ @(IsEnglish ? "Searching..." : "Đang tìm kiếm...")</div>
+                    }
+                    else if (!HasAnyResult)
+                    {
+                        <div class="alert alert-light border text-center text-muted small mb-0">
+                            @(IsEnglish ? $"No results found for \"{_query}\"." : $"Không tìm thấy kết quả nào cho \"{_query}\".")
+                        </div>
+                    }
+                    else
+                    {
+                        @if (_classes.Any())
+                        {
+                            <div class="mb-3">
+                                <div class="small fw-bold text-primary mb-1">🏫 @(IsEnglish ? "Classes" : "Lớp học") (@_classes.Count)</div>
+                                <div class="list-group list-group-flush border rounded">
+                                    @foreach (var c in _classes)
+                                    {
+                                        <div class="list-group-item py-1 px-2 d-flex justify-content-between align-items-center small">
+                                            <div>
+                                                <strong class="text-primary">@c.ClassCode</strong>
+                                                @if (!string.IsNullOrWhiteSpace(c.Department))
+                                                {
+                                                    <span class="text-muted ms-1">• @c.Department</span>
+                                                }
+                                            </div>
+                                            <div class="d-flex gap-1">
+                                                <a href="/Schedules?className=@Uri.EscapeDataString(c.ClassCode)&viewAll=true" class="btn btn-outline-primary btn-sm py-0 px-2" style="font-size: 0.74rem;">📅 TKB</a>
+                                                @if (IsAdmin)
+                                                {
+                                                    <a href="/Classes/Manage/@c.ClassId" class="btn btn-outline-secondary btn-sm py-0 px-2" style="font-size: 0.74rem;">⚙️ @(IsEnglish ? "Manage" : "Quản lý")</a>
+                                                }
+                                            </div>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        }
+
+                        @if (_students.Any())
+                        {
+                            <div class="mb-3">
+                                <div class="small fw-bold text-success mb-1">🎓 @(IsEnglish ? "Students" : "Sinh viên") (@_students.Count)</div>
+                                <div class="list-group list-group-flush border rounded">
+                                    @foreach (var st in _students)
+                                    {
+                                        <div class="list-group-item py-1 px-2 d-flex justify-content-between align-items-center small">
+                                            <div>
+                                                <span class="badge bg-secondary me-1">@st.Username</span>
+                                                <strong>@st.FullName</strong>
+                                                <span class="badge bg-primary ms-1">@st.ClassName</span>
+                                            </div>
+                                            <a href="/Classes/EditStudentProfile?userId=@st.Id" class="btn btn-outline-warning btn-sm py-0 px-2" style="font-size: 0.74rem;">✏️ @(IsEnglish ? "Profile" : "Hồ sơ")</a>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        }
+
+                        @if (_teachers.Any())
+                        {
+                            <div class="mb-3">
+                                <div class="small fw-bold text-info mb-1">👨‍🏫 @(IsEnglish ? "Lecturers" : "Giảng viên") (@_teachers.Count)</div>
+                                <div class="list-group list-group-flush border rounded">
+                                    @foreach (var t in _teachers)
+                                    {
+                                        <div class="list-group-item py-1 px-2 d-flex justify-content-between align-items-center small">
+                                            <div>
+                                                <strong>@t.FullName</strong>
+                                                <span class="text-muted ms-1">• @t.Department</span>
+                                            </div>
+                                            <a href="/Schedules?teacherId=@t.TeacherId&viewAll=true" class="btn btn-outline-primary btn-sm py-0 px-2" style="font-size: 0.74rem;">📅 @(IsEnglish ? "Schedule" : "Lịch dạy")</a>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        }
+
+                        @if (_rooms.Any())
+                        {
+                            <div class="mb-3">
+                                <div class="small fw-bold text-dark mb-1">🚪 @(IsEnglish ? "Rooms" : "Phòng học") (@_rooms.Count)</div>
+                                <div class="d-flex flex-wrap gap-1">
+                                    @foreach (var r in _rooms)
+                                    {
+                                        <a href="/Schedules?roomId=@r.RoomId&viewAll=true" class="btn btn-outline-success btn-sm py-0 px-2" style="font-size: 0.78rem;">
+                                            🚪 @r.RoomName <span class="opacity-75">(@r.Capacity)</span>
+                                        </a>
+                                    }
+                                </div>
+                            </div>
+                        }
+
+                        @if (_subjects.Any())
+                        {
+                            <div>
+                                <div class="small fw-bold text-secondary mb-1">📚 @(IsEnglish ? "Subjects" : "Môn học") (@_subjects.Count)</div>
+                                <div class="d-flex flex-wrap gap-1">
+                                    @foreach (var s in _subjects)
+                                    {
+                                        <span class="badge bg-light text-dark border py-1 px-2">
+                                            <strong>@s.SubjectCode</strong> — @s.SubjectName (@s.Credits TC)
+                                        </span>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsEnglish { get; set; }
+    [Parameter] public bool IsAdmin { get; set; }
+    [Parameter] public int TeacherId { get; set; }
+
+    private bool _open;
+    private bool _searching;
+    private string _query = string.Empty;
+
+    private List<SchoolClass> _classes = new();
+    private List<User> _students = new();
+    private List<Teacher> _teachers = new();
+    private List<Room> _rooms = new();
+    private List<Subject> _subjects = new();
+
+    private bool HasAnyResult => _classes.Any() || _students.Any() || _teachers.Any() || _rooms.Any() || _subjects.Any();
+
+    private void OpenModal() => _open = true;
+    private void CloseModal() => _open = false;
+
+    private void ClearQuery()
+    {
+        _query = string.Empty;
+        _classes.Clear();
+        _students.Clear();
+        _teachers.Clear();
+        _rooms.Clear();
+        _subjects.Clear();
+    }
+
+    private async Task OnQueryInputAsync(ChangeEventArgs e)
+    {
+        _query = e.Value?.ToString() ?? string.Empty;
+        var term = _query.Trim();
+        if (term.Length < 2)
+        {
+            _classes.Clear();
+            _students.Clear();
+            _teachers.Clear();
+            _rooms.Clear();
+            _subjects.Clear();
+            return;
+        }
+
+        _searching = true;
+        var low = term.ToLower();
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+
+        _classes = await db.Classes
+            .Where(c => c.ClassCode.ToLower().Contains(low) || (c.Department != null && c.Department.ToLower().Contains(low)))
+            .OrderBy(c => c.ClassCode)
+            .Take(6)
+            .ToListAsync();
+
+        _teachers = await db.Teachers
+            .Where(t => t.FullName.ToLower().Contains(low) || t.Email.ToLower().Contains(low) || t.Department.ToLower().Contains(low))
+            .OrderBy(t => t.FullName)
+            .Take(6)
+            .ToListAsync();
+
+        _rooms = await db.Rooms
+            .Where(r => r.RoomName.ToLower().Contains(low))
+            .OrderBy(r => r.RoomName)
+            .Take(8)
+            .ToListAsync();
+
+        _subjects = await db.Subjects
+            .Where(s => s.SubjectName.ToLower().Contains(low) || s.SubjectCode.ToLower().Contains(low))
+            .OrderBy(s => s.SubjectName)
+            .Take(6)
+            .ToListAsync();
+
+        // Bảo mật thông tin SV: Admin tìm mọi SV; GV chỉ tìm SV thuộc lớp mình làm GVCN
+        if (IsAdmin)
+        {
+            _students = await db.Users
+                .Where(u => u.Role == "Student" &&
+                            (u.Username.ToLower().Contains(low) ||
+                             (u.FullName != null && u.FullName.ToLower().Contains(low)) ||
+                             (u.SchoolEmail != null && u.SchoolEmail.ToLower().Contains(low))))
+                .OrderBy(u => u.Username)
+                .Take(8)
+                .ToListAsync();
+        }
+        else if (TeacherId > 0)
+        {
+            var hrIds = await db.Classes
+                .Where(c => c.HomeroomTeacherId == TeacherId)
+                .Select(c => c.ClassId)
+                .ToListAsync();
+
+            _students = hrIds.Any()
+                ? await db.Users
+                    .Where(u => u.Role == "Student" && u.ClassId.HasValue && hrIds.Contains(u.ClassId.Value) &&
+                                (u.Username.ToLower().Contains(low) ||
+                                 (u.FullName != null && u.FullName.ToLower().Contains(low))))
+                    .OrderBy(u => u.Username)
+                    .Take(8)
+                    .ToListAsync()
+                : new List<User>();
+        }
+        else
+        {
+            _students.Clear();
+        }
+
+        _searching = false;
+    }
+}

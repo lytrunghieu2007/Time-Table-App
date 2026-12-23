@@ -1,0 +1,819 @@
+@inject SmartRoomSchedulerService Scheduler
+@inject IDbContextFactory<TimetableContext> DbFactory
+
+<div class="tt-smart-optimizer">
+    @* THANH CHUYỂN 3 TAB CHỨC NĂNG BLAZOR *@
+    <ul class="nav nav-pills mb-3 gap-2">
+        <li class="nav-item">
+            <button type="button" class="nav-link @(_activeTab == "batch" ? "active fw-semibold" : "bg-white border text-dark")"
+                    @onclick='() => _activeTab = "batch"'>
+                🧩 @(IsEnglish ? "1. Room < Classes Auto-Packer (Best-Fit Decreasing)" : "1. Giải bài toán Số phòng < Số lớp (Ghép hàng loạt)")
+            </button>
+        </li>
+        <li class="nav-item">
+            <button type="button" class="nav-link @(_activeTab == "single" ? "active fw-semibold" : "bg-white border text-dark")"
+                    @onclick='() => _activeTab = "single"'>
+                🎯 @(IsEnglish ? "2. Smart Gap-Fill (1 Session)" : "2. Ghép thông minh 1 buổi vào khe trống")
+            </button>
+        </li>
+        <li class="nav-item">
+            <button type="button" class="nav-link @(_activeTab == "gaps" ? "active fw-semibold" : "bg-white border text-dark")"
+                    @onclick="SwitchToGapsTabAsync">
+                🔍 @(IsEnglish ? "3. Scan Current Room Gaps" : "3. Quét khe tiết trống hiện có tuần này")
+            </button>
+        </li>
+    </ul>
+
+    @if (!string.IsNullOrEmpty(_flashSuccess))
+    {
+        <div class="alert alert-success py-2 small d-flex justify-content-between align-items-center">
+            <span>✅ @_flashSuccess</span>
+            <button type="button" class="btn-close btn-sm" @onclick="() => _flashSuccess = null"></button>
+        </div>
+    }
+    @if (!string.IsNullOrEmpty(_flashError))
+    {
+        <div class="alert alert-danger py-2 small d-flex justify-content-between align-items-center">
+            <span>⚠️ @_flashError</span>
+            <button type="button" class="btn-close btn-sm" @onclick="() => _flashError = null"></button>
+        </div>
+    }
+
+    @* ===================== TAB 1: BÀI TOÁN SỐ PHÒNG < SỐ LỚP (BATCH BEST-FIT DECREASING) ===================== *@
+    @if (_activeTab == "batch")
+    {
+        <div class="card border-0 shadow-sm bg-white p-3 mb-3">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                <div>
+                    <h5 class="fw-bold text-primary mb-0">🧩 @(IsEnglish ? "Room-Constrained Auto-Scheduler (Best-Fit Decreasing)" : "Thuật toán Tự động Ghép khe tiết khi Số phòng < Số lớp")</h5>
+                    <div class="small text-muted">
+                        @(IsEnglish
+                            ? "Automatically packs 3-period (P1→3) and 2-period (P4→5) classes into the exact same room to achieve 100% room utilization and save scarce rooms."
+                            : "Ưu tiên xếp các lớp dài (3 tiết T1→3) trước, sau đó tự động ghép các lớp 2 tiết vào đúng khe trống T4→5 của cùng phòng đó — giúp 12 lớp học vừa khít chỉ trong 6 phòng (lấp đầy 100%)!")
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-1">
+                    <button type="button" class="btn btn-outline-primary btn-sm fw-semibold" @onclick="LoadDemoScenario12Classes6RoomsAsync">
+                        ⚡ @(IsEnglish ? "Demo: 12 Classes → 6 Rooms" : "Mẫu 1: 12 lớp → 6 phòng (3T+2T)")
+                    </button>
+                    <button type="button" class="btn btn-primary btn-sm fw-semibold" @onclick="LoadDemoScenario44Classes37RoomsAsync">
+                        🏫 @(IsEnglish ? "Full School: 44 Classes → 37 Rooms" : "Mẫu 2: Toàn trường 44 lớp → 37 phòng")
+                    </button>
+                </div>
+            </div>
+
+            <div class="row g-2 align-items-end mb-3">
+                <div class="col-6 col-md-3">
+                    <label class="form-label small fw-bold mb-1">🚪 @(IsEnglish ? "Max Rooms Allowed (< Classes)" : "Giới hạn số phòng tối đa")</label>
+                    <input type="number" min="1" max="@Math.Max(1, _allRoomCount)" class="form-control form-control-sm" @bind="_batchMaxRooms" />
+                </div>
+                <div class="col-6 col-md-3">
+                    <label class="form-label small fw-bold mb-1">🏢 @(IsEnglish ? "Building Pool" : "Nhóm tòa nhà")</label>
+                    <select class="form-select form-select-sm" @bind="_batchBuilding">
+                        <option value="All">@(IsEnglish ? "All (C2, C3, C5, C6)" : "Tất cả (C2, C3, C5, C6)")</option>
+                        <option value="C2">Tòa C2</option>
+                        <option value="C3">Tòa C3</option>
+                        <option value="C5">Tòa C5</option>
+                        <option value="C6">Tòa C6</option>
+                    </select>
+                </div>
+                <div class="col-12 col-md-3">
+                    <div class="form-check mt-3">
+                        <input class="form-check-input" type="checkbox" id="chkIncludeDb" @bind="_batchIncludeExistingDb" />
+                        <label class="form-check-label small fw-semibold" for="chkIncludeDb">
+                            @(IsEnglish ? "Avoid conflicts with live DB schedules" : "Tránh trùng lịch hiện có trong DB")
+                        </label>
+                    </div>
+                </div>
+                <div class="col-12 col-md-3">
+                    <button type="button" class="btn btn-success btn-sm w-100 fw-bold" @onclick="RunBatchOptimizationAsync" disabled="@(!_batchDemands.Any())">
+                        🚀 @(IsEnglish ? "Run Best-Fit Optimizer" : "Chạy thuật toán Xếp & Ghép phòng")
+                    </button>
+                </div>
+            </div>
+
+            @* THÊM NHANH 1 LỚP VÀO HÀNG ĐỢI XẾP LỊCH *@
+            <div class="border rounded p-2 bg-light mb-3">
+                <div class="small fw-bold text-secondary mb-2">+ @(IsEnglish ? "Add class demand to queue:" : "Thêm yêu cầu lớp cần xếp vào danh sách:")</div>
+                <div class="row g-2 align-items-end">
+                    <div class="col-6 col-md-2">
+                        <select class="form-select form-select-sm" @bind="_newDemandClass">
+                            @foreach (var c in _classes) { <option value="@c">@c</option> }
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <select class="form-select form-select-sm" @bind="_newDemandSubjectId">
+                            @foreach (var s in _subjects) { <option value="@s.SubjectId">@s.SubjectName</option> }
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <select class="form-select form-select-sm" @bind="_newDemandTeacherId">
+                            @foreach (var t in _teachers) { <option value="@t.TeacherId">@t.FullName</option> }
+                        </select>
+                    </div>
+                    <div class="col-3 col-md-1">
+                        <select class="form-select form-select-sm" @bind="_newDemandDuration">
+                            <option value="1">1T</option>
+                            <option value="2">2T</option>
+                            <option value="3">3T</option>
+                            <option value="4">4T</option>
+                            <option value="5">5T</option>
+                        </select>
+                    </div>
+                    <div class="col-3 col-md-2">
+                        <select class="form-select form-select-sm" @bind="_newDemandDay">
+                            <option value="0">@(IsEnglish ? "Any Day" : "Thứ bất kỳ")</option>
+                            <option value="2">Thứ 2</option>
+                            <option value="3">Thứ 3</option>
+                            <option value="4">Thứ 4</option>
+                            <option value="5">Thứ 5</option>
+                            <option value="6">Thứ 6</option>
+                            <option value="7">Thứ 7</option>
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-2">
+                        <button type="button" class="btn btn-primary btn-sm w-100" @onclick="AddDemandToQueue">+ @(IsEnglish ? "Add" : "Thêm lớp")</button>
+                    </div>
+                </div>
+            </div>
+
+            @* DANH SÁCH HÀNG ĐỢI HIỆN TẠI *@
+            <div class="d-flex justify-content-between align-items-center mb-1">
+                <span class="small fw-bold text-dark">
+                    📋 @(IsEnglish ? $"Classes waiting to be packed ({_batchDemands.Count} classes vs max {_batchMaxRooms} rooms):" : $"Danh sách yêu cầu cần xếp ({_batchDemands.Count} lớp học ÷ tối đa {_batchMaxRooms} phòng):")
+                </span>
+                @if (_batchDemands.Any())
+                {
+                    <button type="button" class="btn btn-link btn-sm text-danger p-0 text-decoration-none" @onclick="ClearBatchQueue">
+                        🗑️ @(IsEnglish ? "Clear all" : "Xóa danh sách")
+                    </button>
+                }
+            </div>
+            @if (_batchDemands.Any())
+            {
+                <div class="d-flex flex-wrap gap-1 mb-2" style="max-height: 120px; overflow-y: auto;">
+                    @foreach (var d in _batchDemands)
+                    {
+                        <span class="badge @(d.DurationPeriods == 2 ? "bg-success" : (d.DurationPeriods == 3 ? "bg-primary" : "bg-secondary")) py-1 px-2 d-inline-flex align-items-center gap-1">
+                            @d.ClassName • @d.DurationPeriods tiết @(d.PreferredDay > 0 ? $"(T{d.PreferredDay})" : "")
+                            <button type="button" class="btn-close btn-close-white" style="font-size: 0.55rem;" @onclick="() => RemoveDemand(d.TempId)"></button>
+                        </span>
+                    }
+                </div>
+            }
+        </div>
+
+        @* KẾT QUẢ THUẬT TOÁN XẾP PHÒNG BEST-FIT DECREASING *@
+        @if (_batchResult != null)
+        {
+            <div class="row g-2 mb-3">
+                <div class="col-6 col-md-3">
+                    <div class="card border-0 shadow-sm bg-white p-2 text-center">
+                        <div class="small text-muted">✅ @(IsEnglish ? "Scheduled" : "Xếp thành công")</div>
+                        <div class="fs-4 fw-bold text-success">@_batchResult.Allocations.Count / @(_batchResult.Allocations.Count + _batchResult.Unscheduled.Count)</div>
+                    </div>
+                </div>
+                <div class="col-6 col-md-3">
+                    <div class="card border-0 shadow-sm bg-white p-2 text-center">
+                        <div class="small text-muted">🚪 @(IsEnglish ? "Room-Sessions Used" : "Phòng-buổi thực dùng")</div>
+                        <div class="fs-4 fw-bold text-primary">@_batchResult.RoomsActuallyUsed <span class="fs-6 text-muted">/ @_batchResult.NaiveRoomsNeeded</span></div>
+                        <div class="small text-success fw-semibold">
+                            @(IsEnglish ? $"Saved {_batchResult.RoomsSaved} room-slots!" : $"Tiết kiệm {_batchResult.RoomsSaved} phòng-buổi!")
+                        </div>
+                    </div>
+                </div>
+                <div class="col-6 col-md-3">
+                    <div class="card border-0 shadow-sm bg-white p-2 text-center">
+                        <div class="small text-muted">🎯 @(IsEnglish ? "Perfect 100% Gap Fills" : "Ghép khít 100% khe trống")</div>
+                        <div class="fs-4 fw-bold text-warning">@_batchResult.PerfectGapPacksCount</div>
+                    </div>
+                </div>
+                <div class="col-6 col-md-3">
+                    <div class="card border-0 shadow-sm bg-white p-2 text-center">
+                        <div class="small text-muted">📊 @(IsEnglish ? "Avg Room Fill Rate" : "Hiệu suất lấp đầy phòng")</div>
+                        <div class="fs-4 fw-bold text-dark">@_batchResult.AverageRoomSessionFillPercent%</div>
+                    </div>
+                </div>
+            </div>
+
+            @* BIỂU ĐỒ THANH GHÉP LEGO TRỰC QUAN TỪNG PHÒNG × BUỔI *@
+            var roomSessionGroups = _batchResult.Allocations
+                .GroupBy(a => new { a.RoomName, a.DayOfWeek, a.SessionKey })
+                .OrderBy(g => g.Key.DayOfWeek)
+                .ThenBy(g => g.Key.RoomName)
+                .ToList();
+
+            <div class="card border-0 shadow-sm bg-white mb-3">
+                <div class="card-header bg-dark text-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <span class="fw-bold">🧱 @(IsEnglish ? "Visual Room-Gap Packing Bars (T1→3 + T4→5 = 100%)" : "Sơ đồ ghép khít tiết học theo từng Phòng (VD: T1→3 + T4→5 = Kín 5/5 tiết)")</span>
+                    <button type="button" class="btn btn-success btn-sm fw-semibold" @onclick="CommitBatchToDatabaseAsync" disabled="@(!_batchResult.Allocations.Any())">
+                        💾 @(IsEnglish ? "Save Result to Live Timetable" : "Lưu kết quả này vào Thời khóa biểu thật")
+                    </button>
+                </div>
+                <div class="card-body p-3">
+                    @foreach (var grp in roomSessionGroups)
+                    {
+                        int sesMin = grp.Key.SessionKey == "Afternoon" ? 6 : (grp.Key.SessionKey == "Evening" ? 11 : 1);
+                        int sesMax = grp.Key.SessionKey == "Afternoon" ? 10 : (grp.Key.SessionKey == "Evening" ? 13 : 5);
+                        int sesTotal = sesMax - sesMin + 1;
+                        int filled = grp.Sum(x => x.EndPeriod - x.StartPeriod + 1);
+                        int fillPct = (int)Math.Round(100.0 * filled / sesTotal);
+
+                        <div class="border rounded p-2 mb-2 bg-light">
+                            <div class="d-flex flex-wrap justify-content-between align-items-center small mb-1">
+                                <div>
+                                    <span class="badge bg-success me-1">🚪 @grp.Key.RoomName</span>
+                                    <strong>@DayText(grp.Key.DayOfWeek)</strong>
+                                    <span class="text-muted ms-1">(@SessionText(grp.Key.SessionKey))</span>
+                                </div>
+                                <span class="badge @(fillPct >= 100 ? "bg-success" : "bg-primary")">
+                                    @(fillPct >= 100 ? "🎯 " : "")@filled/@sesTotal tiết (@fillPct%)
+                                </span>
+                            </div>
+
+                            @* Thanh 5 ô tiết trực quan *@
+                            <div class="d-flex gap-1" style="min-height: 36px;">
+                                @foreach (var slot in grp.OrderBy(x => x.StartPeriod))
+                                {
+                                    int len = slot.EndPeriod - slot.StartPeriod + 1;
+                                    int wPct = (int)Math.Round(100.0 * len / sesTotal);
+                                    string barBg = slot.IsGapFill ? "bg-success text-white" : "bg-primary text-white";
+                                    <div class="rounded px-2 py-1 small d-flex flex-column justify-content-center @barBg"
+                                         style="width: @(wPct)%; min-width: 110px;">
+                                        <div class="fw-bold text-truncate" style="font-size: 0.76rem;">
+                                            @(slot.IsGapFill ? "🧩 " : "")@slot.Demand.ClassName (T@(slot.StartPeriod)→@(slot.EndPeriod))
+                                        </div>
+                                        <div class="text-truncate opacity-75" style="font-size: 0.68rem;">
+                                            @slot.Demand.SubjectName • @slot.Demand.TeacherName
+                                        </div>
+                                    </div>
+                                }
+                                @if (filled < sesTotal)
+                                {
+                                    int rem = sesTotal - filled;
+                                    int remPct = (int)Math.Round(100.0 * rem / sesTotal);
+                                    <div class="rounded px-2 py-1 small border border-dashed text-muted d-flex align-items-center justify-content-center bg-white"
+                                         style="width: @(remPct)%; font-size: 0.72rem;">
+                                        Trống @rem tiết
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                    }
+
+                    @if (_batchResult.Unscheduled.Any())
+                    {
+                        <div class="alert alert-warning small mt-2 mb-0">
+                            ⚠️ @(IsEnglish ? $"Could not fit {_batchResult.Unscheduled.Count} class(es) within {_batchMaxRooms} rooms: " : $"Không đủ phòng xếp cho {_batchResult.Unscheduled.Count} lớp trong giới hạn {_batchMaxRooms} phòng: ")
+                            <strong>@string.Join(", ", _batchResult.Unscheduled.Select(u => $"{u.ClassName} ({u.DurationPeriods}T)"))</strong>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+    }
+
+    @* ===================== TAB 2: GHÉP THÔNG MINH 1 BUỔI HỌC VÀO KHE TIẾT TRỐNG ===================== *@
+    else if (_activeTab == "single")
+    {
+        <div class="card border-0 shadow-sm bg-white p-3 mb-3">
+            <h5 class="fw-bold text-primary mb-2">🎯 @(IsEnglish ? "Best-Fit Room & Period Finder for 1 Session" : "Tìm vị trí ghép khe tiết trống tối ưu cho 1 buổi học")</h5>
+            <div class="row g-2 align-items-end">
+                <div class="col-6 col-md-3">
+                    <label class="form-label small fw-bold mb-1">🏫 @(IsEnglish ? "Class" : "Lớp học")</label>
+                    <select class="form-select form-select-sm" @bind="_sClass">
+                        @foreach (var c in _classes) { <option value="@c">@c</option> }
+                    </select>
+                </div>
+                <div class="col-6 col-md-3">
+                    <label class="form-label small fw-bold mb-1">📚 @(IsEnglish ? "Subject" : "Môn học")</label>
+                    <select class="form-select form-select-sm" @bind="_sSubjectId">
+                        @foreach (var s in _subjects) { <option value="@s.SubjectId">@s.SubjectName (@s.SubjectCode)</option> }
+                    </select>
+                </div>
+                <div class="col-6 col-md-3">
+                    <label class="form-label small fw-bold mb-1">👨‍🏫 @(IsEnglish ? "Lecturer" : "Giảng viên")</label>
+                    <select class="form-select form-select-sm" @bind="_sTeacherId">
+                        @foreach (var t in _teachers) { <option value="@t.TeacherId">@t.FullName</option> }
+                    </select>
+                </div>
+                <div class="col-6 col-md-3">
+                    <label class="form-label small fw-bold mb-1">⏱️ @(IsEnglish ? "Required Periods" : "Số tiết cần xếp")</label>
+                    <select class="form-select form-select-sm" @bind="_sDuration">
+                        <option value="1">1 tiết</option>
+                        <option value="2">2 tiết (VD: ghép T4→5)</option>
+                        <option value="3">3 tiết (VD: T1→3)</option>
+                        <option value="4">4 tiết (T1→4 / T6→9)</option>
+                        <option value="5">5 tiết (T1→5 / T6→10)</option>
+                    </select>
+                </div>
+                <div class="col-4 col-md-2">
+                    <label class="form-label small fw-bold mb-1">@(IsEnglish ? "Day" : "Thứ")</label>
+                    <select class="form-select form-select-sm" @bind="_sDay">
+                        <option value="0">@(IsEnglish ? "Any (Mon-Sat)" : "Tự chọn (T2–T7)")</option>
+                        <option value="2">Thứ 2</option>
+                        <option value="3">Thứ 3</option>
+                        <option value="4">Thứ 4</option>
+                        <option value="5">Thứ 5</option>
+                        <option value="6">Thứ 6</option>
+                        <option value="7">Thứ 7</option>
+                    </select>
+                </div>
+                <div class="col-4 col-md-2">
+                    <label class="form-label small fw-bold mb-1">@(IsEnglish ? "Session" : "Buổi")</label>
+                    <select class="form-select form-select-sm" @bind="_sSession">
+                        <option value="Any">@(IsEnglish ? "Any" : "Tất cả")</option>
+                        <option value="Morning">☀️ Sáng (1→5)</option>
+                        <option value="Afternoon">🌤️ Chiều (6→10)</option>
+                        <option value="Evening">🌙 Tối (11→13)</option>
+                    </select>
+                </div>
+                <div class="col-4 col-md-2">
+                    <label class="form-label small fw-bold mb-1">🏢 @(IsEnglish ? "Building" : "Tòa nhà")</label>
+                    <select class="form-select form-select-sm" @bind="_sBuilding">
+                        <option value="All">Tất cả</option>
+                        <option value="C2">C2</option>
+                        <option value="C3">C3</option>
+                        <option value="C5">C5</option>
+                        <option value="C6">C6</option>
+                    </select>
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label small fw-bold mb-1">@(IsEnglish ? "Start Date" : "Từ ngày")</label>
+                    <input type="date" class="form-control form-control-sm" value="@_sStartDate.ToString("yyyy-MM-dd")" @onchange="e => { if (DateTime.TryParse(e.Value?.ToString(), out var d)) _sStartDate = d; }" />
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label small fw-bold mb-1">@(IsEnglish ? "End Date" : "Đến ngày")</label>
+                    <input type="date" class="form-control form-control-sm" value="@_sEndDate.ToString("yyyy-MM-dd")" @onchange="e => { if (DateTime.TryParse(e.Value?.ToString(), out var d)) _sEndDate = d; }" />
+                </div>
+                <div class="col-12 col-md-2">
+                    <button type="button" class="btn btn-primary btn-sm w-100 fw-semibold" @onclick="SearchSingleBestFitAsync">
+                        ✨ @(IsEnglish ? "Find Best-Fit" : "Tìm khe tốt nhất")
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        @if (_singleSearched)
+        {
+            <div class="card border-0 shadow-sm bg-white">
+                <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center">
+                    <span class="fw-bold">🏆 @(IsEnglish ? "Top Best-Fit Room Candidates (Gap-Fill Prioritized)" : "Top phương án xếp phòng tối ưu (Ưu tiên ghép khít khe trống trước)")</span>
+                    <span class="badge bg-info text-dark">@_singleCandidates.Count gợi ý</span>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-bordered table-hover align-middle mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th>@("Phòng / Tòa")</th>
+                                <th>@("Thứ & Tiết ghép")</th>
+                                <th>@("Đánh giá Best-Fit")</th>
+                                <th>@("Lớp đang học liền kề trong phòng")</th>
+                                <th class="text-center">@("Hiệu suất buổi")</th>
+                                <th class="text-center">@("Áp dụng")</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @if (!_singleCandidates.Any())
+                            {
+                                <tr><td colspan="6" class="text-center text-muted py-4">Không tìm thấy vị trí phù hợp (Lớp hoặc Giảng viên có thể đã kín lịch).</td></tr>
+                            }
+                            @foreach (var c in _singleCandidates)
+                            {
+                                <tr class="@(c.IsPerfectFit ? "table-success" : (c.IsGapFill ? "table-info" : ""))">
+                                    <td class="text-nowrap">
+                                        <span class="badge bg-success">🚪 @c.RoomName</span>
+                                        <span class="text-muted ms-1">(@c.Building · SC @c.Capacity)</span>
+                                    </td>
+                                    <td class="text-nowrap fw-bold">
+                                        @DayText(c.DayOfWeek) • <span class="badge bg-dark">T@(c.StartPeriod) → T@(c.EndPeriod)</span>
+                                    </td>
+                                    <td>
+                                        <span class="badge @(c.IsPerfectFit ? "bg-success" : (c.IsGapFill ? "bg-primary" : "bg-secondary"))">@c.PackingBadge</span>
+                                    </td>
+                                    <td class="text-muted">@c.ExistingNeighborSummary</td>
+                                    <td class="text-center fw-bold">@c.SessionUtilizationPercent%</td>
+                                    <td class="text-center text-nowrap">
+                                        <button type="button" class="btn btn-success btn-sm py-0 px-2 fw-semibold" @onclick="() => ApplySingleCandidateAsync(c)">
+                                            ✅ @(IsEnglish ? "Save" : "Lưu vào TKB")
+                                        </button>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        }
+    }
+
+    @* ===================== TAB 3: QUÉT TOÀN BỘ KHE TIẾT TRỐNG HIỆN CÓ TRONG TUẦN ===================== *@
+    else
+    {
+        <div class="card border-0 shadow-sm bg-white p-3 mb-3">
+            <div class="row g-2 align-items-end">
+                <div class="col-6 col-md-3">
+                    <label class="form-label small fw-bold mb-1">📅 @(IsEnglish ? "Week Date" : "Tuần cần quét")</label>
+                    <input type="date" class="form-control form-control-sm" value="@_gapWeekDate.ToString("yyyy-MM-dd")" @onchange="OnGapWeekChanged" />
+                </div>
+                <div class="col-6 col-md-3">
+                    <label class="form-label small fw-bold mb-1">⏱️ @(IsEnglish ? "Min Gap Periods" : "Khe trống tối thiểu")</label>
+                    <select class="form-select form-select-sm" @bind="_gapMinPeriods" @bind:after="LoadExistingGapsAsync">
+                        <option value="1">≥ 1 tiết trống</option>
+                        <option value="2">≥ 2 tiết trống (ghép lớp 2 tiết)</option>
+                    </select>
+                </div>
+                <div class="col-6 col-md-3">
+                    <label class="form-label small fw-bold mb-1">🏢 @(IsEnglish ? "Building" : "Tòa nhà")</label>
+                    <select class="form-select form-select-sm" @bind="_gapBuilding" @bind:after="LoadExistingGapsAsync">
+                        <option value="All">Tất cả (C2, C3, C5, C6)</option>
+                        <option value="C2">C2</option>
+                        <option value="C3">C3</option>
+                        <option value="C5">C5</option>
+                        <option value="C6">C6</option>
+                    </select>
+                </div>
+                <div class="col-6 col-md-3">
+                    <button type="button" class="btn btn-primary btn-sm w-100 fw-semibold" @onclick="LoadExistingGapsAsync">
+                        🔍 @(IsEnglish ? "Scan Gaps" : "Quét ngay")
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div class="card border-0 shadow-sm bg-white">
+            <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center">
+                <span class="fw-bold">🔍 @(IsEnglish ? "Rooms with Residual Free Period Gaps" : "Danh sách Phòng đang có lớp học nhưng còn dư khe tiết trống")</span>
+                <span class="badge bg-warning text-dark">@_existingGaps.Count khe trống</span>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-bordered table-hover align-middle mb-0 small">
+                    <thead class="table-light">
+                        <tr>
+                            <th>@("Thứ")</th>
+                            <th>@("Phòng")</th>
+                            <th>@("Buổi")</th>
+                            <th>@("Khe tiết trống")</th>
+                            <th>@("Lớp đang học trong phòng buổi đó")</th>
+                            <th class="text-center">@("Ghép lớp")</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (!_existingGaps.Any())
+                        {
+                            <tr><td colspan="6" class="text-center text-muted py-4">Không phát hiện khe tiết dư nào khớp điều kiện!</td></tr>
+                        }
+                        @foreach (var g in _existingGaps.Take(60))
+                        {
+                            <tr>
+                                <td class="fw-bold text-nowrap">@DayText(g.DayOfWeek)</td>
+                                <td class="text-nowrap"><span class="badge bg-success">🚪 @g.RoomName</span></td>
+                                <td class="text-nowrap">@SessionText(g.SessionKey)</td>
+                                <td class="text-nowrap">
+                                    <span class="badge @(g.GapLength >= 2 ? "bg-primary" : "bg-secondary")">
+                                        Trống T@(g.GapStart)→T@(g.GapEnd) (@g.GapLength tiết)
+                                    </span>
+                                </td>
+                                <td class="text-muted">@g.OccupiedSummary</td>
+                                <td class="text-center">
+                                    <button type="button" class="btn btn-outline-primary btn-sm py-0 px-2" @onclick="() => JumpToFillGapAsync(g)">
+                                        🎯 Ghép vào đây
+                                    </button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public bool IsEnglish { get; set; }
+    [Parameter] public string CurrentUsername { get; set; } = "admin";
+
+    private string _activeTab = "batch";
+    private string? _flashSuccess;
+    private string? _flashError;
+
+    private List<string> _classes = new();
+    private List<Subject> _subjects = new();
+    private List<Teacher> _teachers = new();
+    private int _allRoomCount;
+
+    // Tab 1 (Batch) state
+    private int _batchMaxRooms = 6;
+    private string _batchBuilding = "C6";
+    private bool _batchIncludeExistingDb = false;
+    private List<BatchDemandItem> _batchDemands = new();
+    private BatchAllocationResult? _batchResult;
+
+    private string _newDemandClass = string.Empty;
+    private int _newDemandSubjectId;
+    private int _newDemandTeacherId;
+    private int _newDemandDuration = 2;
+    private int _newDemandDay = 2;
+
+    // Tab 2 (Single) state
+    private string _sClass = string.Empty;
+    private int _sSubjectId;
+    private int _sTeacherId;
+    private int _sDuration = 2;
+    private int _sDay = 0;
+    private string _sSession = "Morning";
+    private string _sBuilding = "All";
+    private DateTime _sStartDate = new(2026, 9, 7);
+    private DateTime _sEndDate = new(2027, 1, 24);
+    private bool _singleSearched;
+    private List<RoomSlotCandidate> _singleCandidates = new();
+
+    // Tab 3 (Gaps) state
+    private DateTime _gapWeekDate = DateTime.Today;
+    private int _gapMinPeriods = 1;
+    private string _gapBuilding = "All";
+    private List<RoomGapInfo> _existingGaps = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _classes = await db.Classes.OrderBy(c => c.ClassCode).Select(c => c.ClassCode).ToListAsync();
+        _subjects = await db.Subjects.OrderBy(s => s.SubjectName).ToListAsync();
+        _teachers = await db.Teachers.OrderBy(t => t.FullName).ToListAsync();
+        _allRoomCount = await db.Rooms.CountAsync();
+
+        if (_classes.Any()) { _sClass = _classes[0]; _newDemandClass = _classes[0]; }
+        if (_subjects.Any()) { _sSubjectId = _subjects[0].SubjectId; _newDemandSubjectId = _subjects[0].SubjectId; }
+        if (_teachers.Any()) { _sTeacherId = _teachers[0].TeacherId; _newDemandTeacherId = _teachers[0].TeacherId; }
+
+        // Nạp sẵn kịch bản mẫu 12 lớp -> 6 phòng (6 lớp 3 tiết + 6 lớp 2 tiết) để Admin bấm thử ngay!
+        await LoadDemoScenario12Classes6RoomsAsync();
+    }
+
+    private async Task LoadDemoScenario12Classes6RoomsAsync()
+    {
+        _flashSuccess = null;
+        _flashError = null;
+        _batchDemands.Clear();
+        _batchMaxRooms = 6;
+        _batchBuilding = "C6";
+        _batchIncludeExistingDb = false;
+
+        if (_classes.Count < 2 || !_subjects.Any() || !_teachers.Any()) return;
+
+        // 6 lớp học 3 tiết (T1->3) + 6 lớp học 2 tiết (sẽ tự ghép khít vào T4->5 của đúng 6 phòng đó!)
+        int totalPairs = Math.Min(6, _classes.Count / 2);
+        for (int i = 0; i < totalPairs; i++)
+        {
+            var subj3 = _subjects[i % _subjects.Count];
+            var gv3 = _teachers[i % _teachers.Count];
+            _batchDemands.Add(new BatchDemandItem
+            {
+                ClassName = _classes[i],
+                SubjectId = subj3.SubjectId,
+                SubjectName = subj3.SubjectName,
+                TeacherId = gv3.TeacherId,
+                TeacherName = gv3.FullName,
+                DurationPeriods = 3,
+                PreferredDay = 2,
+                PreferredSession = "Morning"
+            });
+
+            var subj2 = _subjects[(i + 6) % _subjects.Count];
+            var gv2 = _teachers[(i + 6) % _teachers.Count];
+            _batchDemands.Add(new BatchDemandItem
+            {
+                ClassName = _classes[totalPairs + i],
+                SubjectId = subj2.SubjectId,
+                SubjectName = subj2.SubjectName,
+                TeacherId = gv2.TeacherId,
+                TeacherName = gv2.FullName,
+                DurationPeriods = 2,
+                PreferredDay = 2,
+                PreferredSession = "Morning"
+            });
+        }
+
+        await RunBatchOptimizationAsync();
+    }
+
+    private async Task LoadDemoScenario44Classes37RoomsAsync()
+    {
+        _flashSuccess = null;
+        _flashError = null;
+        _batchDemands.Clear();
+        _batchMaxRooms = Math.Min(37, _allRoomCount);
+        _batchBuilding = "All";
+        _batchIncludeExistingDb = false;
+
+        if (!_classes.Any() || !_subjects.Any() || !_teachers.Any()) return;
+
+        // Kịch bản đúng chuẩn bài toán: Toàn bộ 44 lớp xếp cùng 1 buổi Thứ 2 Sáng chỉ với 37 phòng học!
+        // (22 lớp học 3 tiết T1->3 + 22 lớp học 2 tiết T4->5 -> tự động ghép khít chỉ dùng 22/37 phòng, tiết kiệm 22 phòng!)
+        int totalCls = _classes.Count;
+        int half = totalCls / 2;
+        for (int i = 0; i < totalCls; i++)
+        {
+            bool isThreePeriod = i < half;
+            var subj = _subjects[i % _subjects.Count];
+            var gv = _teachers[i % _teachers.Count];
+            _batchDemands.Add(new BatchDemandItem
+            {
+                ClassName = _classes[i],
+                SubjectId = subj.SubjectId,
+                SubjectName = subj.SubjectName,
+                TeacherId = gv.TeacherId,
+                TeacherName = gv.FullName,
+                DurationPeriods = isThreePeriod ? 3 : 2,
+                PreferredDay = 2,
+                PreferredSession = "Morning"
+            });
+        }
+
+        await RunBatchOptimizationAsync();
+    }
+
+    private void AddDemandToQueue()
+    {
+        if (string.IsNullOrWhiteSpace(_newDemandClass)) return;
+        var subj = _subjects.FirstOrDefault(s => s.SubjectId == _newDemandSubjectId);
+        var gv = _teachers.FirstOrDefault(t => t.TeacherId == _newDemandTeacherId);
+        _batchDemands.Add(new BatchDemandItem
+        {
+            ClassName = _newDemandClass,
+            SubjectId = _newDemandSubjectId,
+            SubjectName = subj?.SubjectName ?? "",
+            TeacherId = _newDemandTeacherId,
+            TeacherName = gv?.FullName ?? "",
+            DurationPeriods = _newDemandDuration,
+            PreferredDay = _newDemandDay,
+            PreferredSession = "Morning"
+        });
+    }
+
+    private void RemoveDemand(string tempId) => _batchDemands.RemoveAll(d => d.TempId == tempId);
+
+    private void ClearBatchQueue()
+    {
+        _batchDemands.Clear();
+        _batchResult = null;
+    }
+
+    private async Task RunBatchOptimizationAsync()
+    {
+        _flashSuccess = null;
+        _flashError = null;
+        _batchResult = await Scheduler.SolveRoomConstrainedBatchAsync(
+            _batchDemands,
+            _batchMaxRooms,
+            _batchBuilding,
+            _batchIncludeExistingDb,
+            _sStartDate,
+            _sEndDate);
+    }
+
+    private async Task CommitBatchToDatabaseAsync()
+    {
+        if (_batchResult == null || !_batchResult.Allocations.Any()) return;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var activeSemId = (await db.Semesters.FirstOrDefaultAsync(s => s.IsActive))?.SemesterId;
+
+        int saved = 0, skipped = 0;
+        var existing = await db.Schedules.ToListAsync();
+
+        foreach (var a in _batchResult.Allocations)
+        {
+            bool clash = existing.Any(e =>
+                e.DayOfWeek == a.DayOfWeek &&
+                e.StartPeriod <= a.EndPeriod && e.EndPeriod >= a.StartPeriod &&
+                (e.RoomId == a.RoomId || e.TeacherId == a.Demand.TeacherId ||
+                 e.GetClassList().Any(c => string.Equals(c, a.Demand.ClassName, StringComparison.OrdinalIgnoreCase))));
+            if (clash) { skipped++; continue; }
+
+            var sched = new Schedule
+            {
+                ClassName = a.Demand.ClassName,
+                DayOfWeek = a.DayOfWeek,
+                StartPeriod = a.StartPeriod,
+                EndPeriod = a.EndPeriod,
+                StartDate = _sStartDate.Date,
+                EndDate = _sEndDate.Date,
+                SubjectId = a.Demand.SubjectId,
+                TeacherId = a.Demand.TeacherId,
+                RoomId = a.RoomId,
+                SemesterId = activeSemId,
+                ScheduleType = "Regular",
+                Note = a.IsGapFill ? "Tự động ghép khe tiết trống (Best-Fit)" : "Xếp tối ưu (Best-Fit)"
+            };
+            db.Schedules.Add(sched);
+            existing.Add(sched);
+            saved++;
+        }
+
+        if (saved > 0)
+        {
+            db.AuditLogs.Add(new AuditLog
+            {
+                Username = CurrentUsername,
+                Role = "Admin",
+                Action = "AutoOptimizeBatch",
+                EntityType = "Schedule",
+                Details = $"Xếp tự động Best-Fit: đã lưu {saved} lịch học mới (bỏ qua {skipped} trùng DB, tiết kiệm {_batchResult.RoomsSaved} phòng-buổi).",
+                CreatedAt = DateTime.Now
+            });
+            await db.SaveChangesAsync();
+            _flashSuccess = $"Đã lưu {saved} lịch học tối ưu vào Thời khóa biểu thật!" + (skipped > 0 ? $" (Bỏ qua {skipped} buổi bị trùng lịch đang có sẵn trong DB — hãy bật 'Tránh trùng lịch hiện có trong DB' nếu muốn xếp bổ sung không trùng)." : "");
+        }
+        else
+        {
+            _flashError = "Tất cả các buổi trong kịch bản mô phỏng đang trùng với lịch đã có trong DB. Hãy tích chọn 'Tránh trùng lịch hiện có trong DB' rồi chạy lại thuật toán trước khi lưu!";
+        }
+    }
+
+    private async Task SearchSingleBestFitAsync()
+    {
+        _flashSuccess = null;
+        _flashError = null;
+        _singleCandidates = await Scheduler.FindBestFitSlotsAsync(
+            _sClass, _sTeacherId, _sDuration, _sDay, _sSession, _sBuilding, _sStartDate, _sEndDate, 15);
+        _singleSearched = true;
+    }
+
+    private async Task ApplySingleCandidateAsync(RoomSlotCandidate c)
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var activeSemId = (await db.Semesters.FirstOrDefaultAsync(s => s.IsActive))?.SemesterId;
+
+        var sched = new Schedule
+        {
+            ClassName = _sClass,
+            DayOfWeek = c.DayOfWeek,
+            StartPeriod = c.StartPeriod,
+            EndPeriod = c.EndPeriod,
+            StartDate = _sStartDate.Date,
+            EndDate = _sEndDate.Date,
+            SubjectId = _sSubjectId,
+            TeacherId = _sTeacherId,
+            RoomId = c.RoomId,
+            SemesterId = activeSemId,
+            ScheduleType = "Regular",
+            Note = c.IsGapFill ? $"Ghép khe tiết trống ({c.PackingBadge})" : "Xếp tối ưu Best-Fit"
+        };
+        db.Schedules.Add(sched);
+        db.AuditLogs.Add(new AuditLog
+        {
+            Username = CurrentUsername,
+            Role = "Admin",
+            Action = "AutoOptimizeSingle",
+            EntityType = "Schedule",
+            Details = $"Ghép tối ưu lớp {_sClass} vào phòng {c.RoomName} ({DayText(c.DayOfWeek)}, T{c.StartPeriod}→{c.EndPeriod}) — {c.PackingBadge}.",
+            CreatedAt = DateTime.Now
+        });
+        await db.SaveChangesAsync();
+
+        _flashSuccess = $"Đã xếp lớp {_sClass} vào phòng {c.RoomName} ({DayText(c.DayOfWeek)}, Tiết {c.StartPeriod}→{c.EndPeriod}) — {c.PackingBadge}!";
+        await SearchSingleBestFitAsync();
+    }
+
+    private async Task SwitchToGapsTabAsync()
+    {
+        _activeTab = "gaps";
+        await LoadExistingGapsAsync();
+    }
+
+    private async Task OnGapWeekChanged(ChangeEventArgs e)
+    {
+        if (DateTime.TryParse(e.Value?.ToString(), out var dt))
+        {
+            _gapWeekDate = dt.Date;
+            await LoadExistingGapsAsync();
+        }
+    }
+
+    private async Task LoadExistingGapsAsync()
+    {
+        _existingGaps = await Scheduler.ScanExistingRoomGapsAsync(_gapWeekDate, _gapMinPeriods, _gapBuilding);
+    }
+
+    private async Task JumpToFillGapAsync(RoomGapInfo g)
+    {
+        _sDay = g.DayOfWeek;
+        _sSession = g.SessionKey;
+        _sDuration = Math.Clamp(g.GapLength, 1, 5);
+        _sBuilding = g.Building;
+        _activeTab = "single";
+        await SearchSingleBestFitAsync();
+    }
+
+    private static string DayText(int vnDay) => vnDay switch
+    {
+        2 => "Thứ 2", 3 => "Thứ 3", 4 => "Thứ 4", 5 => "Thứ 5", 6 => "Thứ 6", 7 => "Thứ 7", _ => "Chủ nhật"
+    };
+
+    private static string SessionText(string key) => key switch
+    {
+        "Afternoon" => "Chiều (T6→10)",
+        "Evening" => "Tối (T11→13)",
+        _ => "Sáng (T1→5)"
+    };
+}

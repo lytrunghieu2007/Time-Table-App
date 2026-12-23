@@ -14,6 +14,7 @@ namespace TimetableApp.Controllers
     {
         private readonly TimetableContext _context;
         private readonly AiExcelImportService _importService;
+        private readonly GeminiApiClientService _gemini;
         private readonly LanguageService _lang;
         private readonly IConfiguration _config;
         private readonly IWebHostEnvironment _env;
@@ -22,6 +23,7 @@ namespace TimetableApp.Controllers
         public ExcelImportController(
             TimetableContext context,
             AiExcelImportService importService,
+            GeminiApiClientService gemini,
             LanguageService lang,
             IConfiguration config,
             IWebHostEnvironment env,
@@ -29,6 +31,7 @@ namespace TimetableApp.Controllers
         {
             _context = context;
             _importService = importService;
+            _gemini = gemini;
             _lang = lang;
             _config = config;
             _env = env;
@@ -57,27 +60,18 @@ namespace TimetableApp.Controllers
 
         private void PopulateApiKeyState()
         {
-            var savedKey = _config["AiSettings:GeminiApiKey"]?.Trim();
+            var savedKey = _gemini.GetActiveApiKey();
             ViewBag.HasSavedApiKey = !string.IsNullOrWhiteSpace(savedKey);
-            if (!string.IsNullOrWhiteSpace(savedKey) && savedKey.Length > 8)
+            ViewBag.ActiveGeminiModel = _gemini.GetConfiguredModel();
+            if (!string.IsNullOrWhiteSpace(savedKey))
             {
-                ViewBag.MaskedApiKey = $"{savedKey.Substring(0, 6)}...{savedKey.Substring(savedKey.Length - 4)}";
+                ViewBag.MaskedApiKey = GeminiApiClientService.MaskApiKey(savedKey);
             }
         }
 
         private async Task SaveLocalApiKeyAsync(string apiKey)
         {
-            var path = Path.Combine(_env.ContentRootPath, "appsettings.Local.json");
-            var payload = new
-            {
-                AiSettings = new
-                {
-                    GeminiApiKey = apiKey.Trim(),
-                    GeminiModel = _config["AiSettings:GeminiModel"] ?? "gemini-3.8-flash"
-                }
-            };
-            var json = JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
-            await System.IO.File.WriteAllTextAsync(path, json);
+            await _gemini.SaveLocalApiKeyAsync(apiKey);
         }
 
         [HttpGet]
@@ -91,18 +85,38 @@ namespace TimetableApp.Controllers
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> SaveApiKey(string? apiKey)
         {
-            var path = Path.Combine(_env.ContentRootPath, "appsettings.Local.json");
             if (string.IsNullOrWhiteSpace(apiKey))
             {
-                if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
+                await _gemini.SaveLocalApiKeyAsync(string.Empty);
                 TempData["Success"] = _lang.T("Đã xóa Gemini API Key đã lưu trên máy.", "Cleared saved Gemini API Key.");
             }
             else
             {
-                await SaveLocalApiKeyAsync(apiKey);
-                TempData["Success"] = _lang.T("🔑 Đã lưu Gemini API Key trên máy (an toàn trong appsettings.Local.json, không đẩy lên Git)!", "🔑 Saved Gemini API Key locally in appsettings.Local.json!");
+                await _gemini.SaveLocalApiKeyAsync(apiKey);
+                TempData["Success"] = _lang.T("🔑 Đã lưu Gemini API Key trên máy (nạp nóng 0ms vào hệ thống, không đẩy lên Git)!", "🔑 Saved & activated Gemini API Key locally!");
             }
             return RedirectToAction(nameof(Index));
+        }
+
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> TestApiKey(string? apiKey, bool saveApiKey = false)
+        {
+            if (saveApiKey && !string.IsNullOrWhiteSpace(apiKey))
+            {
+                await _gemini.SaveLocalApiKeyAsync(apiKey);
+            }
+
+            var testRes = await _gemini.TestConnectionAsync(apiKey);
+            return Json(new
+            {
+                success = testRes.Success,
+                usedModel = testRes.UsedModel,
+                latencyMs = testRes.LatencyMs,
+                maskedKey = testRes.MaskedKey,
+                saved = saveApiKey && !string.IsNullOrWhiteSpace(apiKey),
+                message = testRes.Message
+            });
         }
 
         [HttpGet]

@@ -54,17 +54,23 @@ namespace TimetableApp.Services
         private readonly IConfiguration _config;
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly AiUsageGuardService _guard;
+        private readonly GeminiApiClientService _gemini;
 
         static AiStudentImportService()
         {
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         }
 
-        public AiStudentImportService(IConfiguration config, IHttpClientFactory httpClientFactory, AiUsageGuardService guard)
+        public AiStudentImportService(
+            IConfiguration config,
+            IHttpClientFactory httpClientFactory,
+            AiUsageGuardService guard,
+            GeminiApiClientService gemini)
         {
             _config = config;
             _httpClientFactory = httpClientFactory;
             _guard = guard;
+            _gemini = gemini;
         }
 
         public byte[] BuildSampleStudentExcel()
@@ -155,12 +161,18 @@ namespace TimetableApp.Services
             int userId = 0,
             string? userRole = "Admin")
         {
+            var apiKey = _gemini.GetActiveApiKey(overrideApiKey);
+            bool hasKey = !string.IsNullOrWhiteSpace(apiKey);
+
             // Kiểm tra Cache SHA-256 trước (0 token nếu đọc lại cùng file!)
+            // Nếu đang có API Key thì chỉ dùng lại Cache khi kết quả cũ thực sự do AI Gemini sinh ra (UsedAiModel = true)
             var ctxSig = $"{fallbackClassName ?? ""}|{emailDomain ?? ""}";
             var (cacheKey, shortHash) = _guard.ComputeSha256Key("excel_student", fileBytes, null, ctxSig);
-            if (_guard.TryGetCached<AiStudentImportResult>(cacheKey, out var cached) && cached != null)
+            if (_guard.TryGetCached<AiStudentImportResult>(cacheKey, out var cached) && cached != null && (!hasKey || cached.UsedAiModel))
             {
-                cached.ParserInfo = $"⚡ Trúng Cache SHA-256 ({shortHash}) — 0 token! Đã tải ngay {cached.Rows.Count} sinh viên từ '{fileName}'.";
+                cached.ParserInfo = cached.UsedAiModel
+                    ? $"⚡ Trúng Cache SHA-256 ({shortHash}) — Kết quả AI Gemini (0 token! Đã tải ngay {cached.Rows.Count} sinh viên từ '{fileName}')."
+                    : $"⚡ Trúng Cache SHA-256 ({shortHash}) — Bộ đọc nội bộ (0 token! Đã tải ngay {cached.Rows.Count} sinh viên từ '{fileName}').";
                 return cached;
             }
 
@@ -185,12 +197,8 @@ namespace TimetableApp.Services
                 };
             }
 
-            var apiKey = !string.IsNullOrWhiteSpace(overrideApiKey)
-                ? overrideApiKey.Trim()
-                : _config["AiSettings:GeminiApiKey"]?.Trim();
-
             string? aiErrorNote = null;
-            if (!string.IsNullOrWhiteSpace(apiKey))
+            if (hasKey)
             {
                 var (allowed, quota) = await _guard.TryReserveDailyQuotaAsync(userId, userRole);
                 if (!allowed)
@@ -245,7 +253,11 @@ namespace TimetableApp.Services
                 ParserInfo = aiErrorNote ?? $"✅ Bộ đọc thông minh nội bộ (0 token, Cache SHA-256: {shortHash}) đã nhận diện {localRows.Count} sinh viên từ {sheets.Count} sheet của file '{fileName}' (tự ghép cột Họ đệm + Tên).",
                 Rows = localRows
             };
-            if (localRows.Any()) _guard.StoreCached(cacheKey, localRes);
+            // Không lưu cache kết quả fallback nội bộ khi người dùng có API Key nhưng AI bị lỗi tạm thời
+            if (!hasKey && aiErrorNote == null && localRows.Any())
+            {
+                _guard.StoreCached(cacheKey, localRes);
+            }
             return localRes;
         }
 
@@ -656,21 +668,38 @@ namespace TimetableApp.Services
             string? fallbackClassName,
             string apiKey)
         {
-            var configuredModel = _config["AiSettings:GeminiModel"] ?? "gemini-3.8-flash";
-            var sb = new StringBuilder();
-            foreach (var (sheetName, rows) in sheets)
-            {
-                sb.AppendLine($"=== SHEET: {sheetName} ===");
-                for (int i = 0; i < Math.Min(rows.Count, 250); i++)
-                {
-                    sb.AppendLine($"Row {i + 1}: " + string.Join(" | ", rows[i]));
-                }
-            }
-
             var knownClassesStr = existingClasses.Any() ? string.Join(", ", existingClasses) : "(chưa có)";
             var fallbackStr = string.IsNullOrWhiteSpace(fallbackClassName) ? "(không có)" : fallbackClassName;
 
-            var prompt = $@"Bạn là trợ lý AI bóc tách danh sách sinh viên từ file Excel của trường đại học.
+            var allParsed = new List<ParsedStudentRow>();
+            string lastUsedModel = GeminiApiClientService.DefaultRecommendedModel;
+
+            // Đọc theo từng sheet (chia lô tối đa 100 dòng/lần để đảm bảo JSON luôn đầy đủ)
+            const int chunkSize = 100;
+            foreach (var (sheetName, rows) in sheets)
+            {
+                int headerKeep = Math.Min(3, rows.Count);
+                var headerRows = rows.Take(headerKeep).ToList();
+                var bodyRows = rows.Skip(headerKeep).ToList();
+                int totalChunks = Math.Max(1, (int)Math.Ceiling(bodyRows.Count / (double)chunkSize));
+
+                for (int cIdx = 0; cIdx < totalChunks; cIdx++)
+                {
+                    var sb = new StringBuilder();
+                    sb.AppendLine($"=== SHEET: {sheetName} ===");
+                    for (int h = 0; h < headerRows.Count; h++)
+                    {
+                        sb.AppendLine($"Row {h + 1}: " + string.Join(" | ", headerRows[h]));
+                    }
+
+                    var slice = bodyRows.Skip(cIdx * chunkSize).Take(chunkSize).ToList();
+                    int baseOffset = headerKeep + cIdx * chunkSize;
+                    for (int i = 0; i < slice.Count; i++)
+                    {
+                        sb.AppendLine($"Row {baseOffset + i + 1}: " + string.Join(" | ", slice[i]));
+                    }
+
+                    var prompt = $@"Bạn là trợ lý AI bóc tách danh sách sinh viên từ file Excel của trường đại học.
 DANH SÁCH LỚP CHUẨN ĐÃ CÓ TRONG HỆ THỐNG: {knownClassesStr}
 Lớp mặc định (nếu file không ghi rõ): {fallbackStr}
 
@@ -686,172 +715,26 @@ QUY TẮC BẮT BUỘC:
 Dữ liệu Excel:
 {sb}";
 
-            var payload = new
-            {
-                contents = new[]
-                {
-                    new { parts = new[] { new { text = prompt } } }
-                },
-                generationConfig = new
-                {
-                    responseMimeType = "application/json"
-                }
-            };
+                    var (usedModel, jsonText) = await _gemini.GenerateJsonAsync(apiKey, prompt, perModelTimeoutSeconds: 30);
+                    lastUsedModel = usedModel;
 
-            var client = _httpClientFactory.CreateClient();
-            client.Timeout = TimeSpan.FromSeconds(45);
-            var jsonPayload = JsonSerializer.Serialize(payload);
+                    if (string.IsNullOrWhiteSpace(jsonText)) continue;
 
-            var candidateModels = new List<string>
-            {
-                configuredModel,
-                "gemini-3.8-flash",
-                "gemini-2.5-flash",
-                "gemini-2.5-flash-lite",
-                "gemini-flash-latest"
-            }
-            .Where(m => !string.IsNullOrWhiteSpace(m))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-            HttpResponseMessage? response = null;
-            string usedModel = configuredModel;
-            string lastError = string.Empty;
-            bool discoveredDynamic = false;
-
-            for (int i = 0; i < candidateModels.Count; i++)
-            {
-                var m = candidateModels[i];
-                var url = $"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent";
-
-                for (int attempt = 0; attempt < 2; attempt++)
-                {
-                    using var reqMsg = new HttpRequestMessage(HttpMethod.Post, url);
-                    reqMsg.Headers.Add("x-goog-api-key", apiKey);
-                    reqMsg.Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
-
-                    response = await client.SendAsync(reqMsg);
-                    if (response.IsSuccessStatusCode)
+                    var parsed = JsonSerializer.Deserialize<List<ParsedStudentRow>>(jsonText, new JsonSerializerOptions
                     {
-                        usedModel = m;
-                        break;
-                    }
+                        PropertyNameCaseInsensitive = true
+                    }) ?? new List<ParsedStudentRow>();
 
-                    var statusCode = (int)response.StatusCode;
-                    var errBody = await response.Content.ReadAsStringAsync();
-                    lastError = $"HTTP {statusCode} ({m}): {(errBody.Length > 180 ? errBody.Substring(0, 180) : errBody)}";
-
-                    if (statusCode == 503 && attempt == 0)
+                    foreach (var p in parsed)
                     {
-                        await Task.Delay(1200);
-                        continue;
+                        if (string.IsNullOrWhiteSpace(p.SheetName))
+                            p.SheetName = sheetName;
                     }
-                    break;
-                }
-
-                if (response != null && response.IsSuccessStatusCode) break;
-
-                int code = response != null ? (int)response.StatusCode : 0;
-                if (code == 401 || code == 403) break;
-
-                if (i == candidateModels.Count - 1 && !discoveredDynamic)
-                {
-                    discoveredDynamic = true;
-                    var liveModels = await DiscoverAvailableModelsAsync(client, apiKey);
-                    foreach (var lm in liveModels)
-                    {
-                        if (!candidateModels.Contains(lm, StringComparer.OrdinalIgnoreCase))
-                            candidateModels.Add(lm);
-                    }
+                    allParsed.AddRange(parsed);
                 }
             }
 
-            if (response == null || !response.IsSuccessStatusCode)
-            {
-                throw new InvalidOperationException(lastError);
-            }
-
-            var body = await response.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(body);
-            var text = doc.RootElement
-                .GetProperty("candidates")[0]
-                .GetProperty("content")
-                .GetProperty("parts")[0]
-                .GetProperty("text")
-                .GetString();
-
-            if (string.IsNullOrWhiteSpace(text)) return (usedModel, new List<ParsedStudentRow>());
-
-            text = text.Trim();
-            if (text.StartsWith("```"))
-            {
-                text = Regex.Replace(text, @"^```[a-zA-Z]*\s*", "");
-                text = Regex.Replace(text, @"\s*```$", "");
-            }
-
-            var parsed = JsonSerializer.Deserialize<List<ParsedStudentRow>>(text, new JsonSerializerOptions
-            {
-                PropertyNameCaseInsensitive = true
-            }) ?? new List<ParsedStudentRow>();
-
-            return (usedModel, parsed);
-        }
-
-        private static async Task<List<string>> DiscoverAvailableModelsAsync(HttpClient client, string apiKey)
-        {
-            var found = new List<string>();
-            try
-            {
-                using var req = new HttpRequestMessage(HttpMethod.Get, "https://generativelanguage.googleapis.com/v1beta/models");
-                req.Headers.Add("x-goog-api-key", apiKey);
-                var resp = await client.SendAsync(req);
-                if (!resp.IsSuccessStatusCode) return found;
-
-                var body = await resp.Content.ReadAsStringAsync();
-                using var doc = JsonDocument.Parse(body);
-                if (!doc.RootElement.TryGetProperty("models", out var modelsArr)) return found;
-
-                foreach (var item in modelsArr.EnumerateArray())
-                {
-                    var name = item.TryGetProperty("name", out var nProp) ? nProp.GetString() : null;
-                    if (string.IsNullOrWhiteSpace(name)) continue;
-
-                    bool supportsGen = false;
-                    if (item.TryGetProperty("supportedGenerationMethods", out var methods))
-                    {
-                        foreach (var m in methods.EnumerateArray())
-                        {
-                            if (string.Equals(m.GetString(), "generateContent", StringComparison.OrdinalIgnoreCase))
-                            {
-                                supportsGen = true;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (!supportsGen) continue;
-                    var shortName = name.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
-                        ? name.Substring(7)
-                        : name;
-
-                    if (shortName.Contains("gemini", StringComparison.OrdinalIgnoreCase) &&
-                        !shortName.Contains("embedding", StringComparison.OrdinalIgnoreCase) &&
-                        !shortName.Contains("vision", StringComparison.OrdinalIgnoreCase))
-                    {
-                        found.Add(shortName);
-                    }
-                }
-
-                return found
-                    .OrderByDescending(m => m.Contains("flash", StringComparison.OrdinalIgnoreCase))
-                    .ThenByDescending(m => m)
-                    .Take(5)
-                    .ToList();
-            }
-            catch
-            {
-                return found;
-            }
+            return (lastUsedModel, allParsed);
         }
 
         private static string GetCell(List<string> row, int col)

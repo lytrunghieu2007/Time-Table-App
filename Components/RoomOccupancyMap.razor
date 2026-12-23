@@ -1,0 +1,532 @@
+@inject IDbContextFactory<TimetableContext> DbFactory
+
+<div class="tt-blazor-roommap">
+    @* THANH ĐIỀU KHIỂN THỜI GIAN THỰC (BLAZOR SERVER - KHÔNG TẢI LẠI TRANG) *@
+    <div class="card border-0 shadow-sm bg-white p-3 mb-3">
+        <div class="row g-2 align-items-end">
+            <div class="col-6 col-md-3 col-lg-2">
+                <label class="form-label small fw-bold mb-1">📅 @(IsEnglish ? "Date" : "Ngày xem")</label>
+                <input type="date" class="form-control form-control-sm" value="@_targetDate.ToString("yyyy-MM-dd")" @onchange="OnDateChanged" />
+            </div>
+
+            <div class="col-6 col-md-4 col-lg-3">
+                <label class="form-label small fw-bold mb-1">⏰ @(IsEnglish ? "Quick Session" : "Chọn nhanh buổi")</label>
+                <div class="btn-group btn-group-sm w-100">
+                    <button type="button" class="btn @(_startPeriod == 1 && _endPeriod == 5 ? "btn-warning text-dark fw-bold" : "btn-outline-secondary")"
+                            @onclick="() => SetSlotAsync(1, 5)">☀️ @(IsEnglish ? "AM" : "Sáng")</button>
+                    <button type="button" class="btn @(_startPeriod == 6 && _endPeriod == 10 ? "btn-info text-dark fw-bold" : "btn-outline-secondary")"
+                            @onclick="() => SetSlotAsync(6, 10)">🌤️ @(IsEnglish ? "PM" : "Chiều")</button>
+                    <button type="button" class="btn @(_startPeriod == 11 && _endPeriod == 13 ? "btn-dark fw-bold" : "btn-outline-secondary")"
+                            @onclick="() => SetSlotAsync(11, 13)">🌙 @(IsEnglish ? "Eve" : "Tối")</button>
+                </div>
+            </div>
+
+            <div class="col-6 col-md-2 col-lg-2">
+                <label class="form-label small fw-bold mb-1">@(IsEnglish ? "From Period" : "Từ tiết")</label>
+                <select class="form-select form-select-sm" @bind="_startPeriod" @bind:after="LoadRoomsAsync">
+                    @for (int i = 1; i <= 13; i++)
+                    {
+                        <option value="@i">@(IsEnglish ? $"Period {i}" : $"Tiết {i}")</option>
+                    }
+                </select>
+            </div>
+
+            <div class="col-6 col-md-2 col-lg-2">
+                <label class="form-label small fw-bold mb-1">@(IsEnglish ? "To Period" : "Đến tiết")</label>
+                <select class="form-select form-select-sm" @bind="_endPeriod" @bind:after="LoadRoomsAsync">
+                    @for (int i = 1; i <= 13; i++)
+                    {
+                        <option value="@i">@(IsEnglish ? $"Period {i}" : $"Tiết {i}")</option>
+                    }
+                </select>
+            </div>
+
+            <div class="col-12 col-md-12 col-lg-3">
+                <label class="form-label small fw-bold mb-1">🔍 @(IsEnglish ? "Quick Filter" : "Tìm phòng / lớp / GV")</label>
+                <input type="text" class="form-control form-control-sm"
+                       placeholder="@(IsEnglish ? "C6.301, CNTT, lecturer..." : "VD: C6.301, CNTT K24A, giảng viên...")"
+                       @bind="_searchText" @bind:event="oninput" />
+            </div>
+        </div>
+
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3 pt-2 border-top">
+            <div class="d-flex flex-wrap gap-1 align-items-center">
+                <span class="small fw-bold text-secondary me-1">🏢 @(IsEnglish ? "Building:" : "Tòa nhà:")</span>
+                @foreach (var b in _buildings)
+                {
+                    <button type="button"
+                            class="btn btn-sm @(_selectedBuilding == b ? "btn-primary fw-semibold" : "btn-outline-secondary")"
+                            @onclick="() => _selectedBuilding = b">
+                        @(b == "All" ? (IsEnglish ? "All" : "Tất cả") : b)
+                    </button>
+                }
+            </div>
+
+            <div class="d-flex flex-wrap gap-1 align-items-center">
+                <button type="button" class="btn btn-sm @(_statusFilter == "All" ? "btn-dark fw-semibold" : "btn-outline-secondary")" @onclick='() => _statusFilter = "All"'>
+                    @(IsEnglish ? "All" : "Tất cả") (@_cards.Count)
+                </button>
+                <button type="button" class="btn btn-sm @(_statusFilter == "Free" ? "btn-success fw-semibold" : "btn-outline-success")" @onclick='() => _statusFilter = "Free"'>
+                    🟢 @(IsEnglish ? "Free" : "Trống") (@_freeCount)
+                </button>
+                <button type="button" class="btn btn-sm @(_statusFilter == "Busy" ? "btn-danger fw-semibold" : "btn-outline-danger")" @onclick='() => _statusFilter = "Busy"'>
+                    🔴 @(IsEnglish ? "In Class" : "Đang học") (@_busyClassCount)
+                </button>
+                <button type="button" class="btn btn-sm @(_statusFilter == "Special" ? "btn-warning text-dark fw-semibold" : "btn-outline-warning text-dark")" @onclick='() => _statusFilter = "Special"'>
+                    🟡 @(IsEnglish ? "Reserved/Act" : "Bù / HĐ") (@_specialCount)
+                </button>
+            </div>
+        </div>
+    </div>
+
+    @* KPI TRỰC TIẾP *@
+    <div class="row g-2 mb-3">
+        <div class="col-6 col-md-3">
+            <div class="card border-0 shadow-sm bg-white p-2 text-center">
+                <div class="small text-muted">🚪 @(IsEnglish ? "Total Rooms" : "Tổng số phòng")</div>
+                <div class="fs-4 fw-bold text-primary">@_cards.Count</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="card border-0 shadow-sm bg-white p-2 text-center">
+                <div class="small text-muted">🟢 @(IsEnglish ? "Available Now" : "Đang trống")</div>
+                <div class="fs-4 fw-bold text-success">@_freeCount</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="card border-0 shadow-sm bg-white p-2 text-center">
+                <div class="small text-muted">🔴 @(IsEnglish ? "Occupied" : "Đang sử dụng")</div>
+                <div class="fs-4 fw-bold text-danger">@(_cards.Count - _freeCount)</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="card border-0 shadow-sm bg-white p-2 text-center">
+                <div class="small text-muted">📈 @(IsEnglish ? "Occupancy Rate" : "Tỷ lệ lấp đầy")</div>
+                <div class="fs-4 fw-bold text-dark">@(_cards.Count > 0 ? Math.Round(100.0 * (_cards.Count - _freeCount) / _cards.Count, 1) : 0)%</div>
+            </div>
+        </div>
+    </div>
+
+    @if (_loading)
+    {
+        <div class="text-center py-4 text-muted">⏳ @(IsEnglish ? "Loading live room status..." : "Đang tải trạng thái phòng trực tiếp...")</div>
+    }
+    else
+    {
+        var grouped = FilteredCards
+            .GroupBy(c => c.Building)
+            .OrderBy(g => g.Key)
+            .ToList();
+
+        if (!grouped.Any())
+        {
+            <div class="alert alert-light border text-center text-muted py-4">
+                @(IsEnglish ? "No rooms match your filter." : "Không có phòng học nào khớp bộ lọc hiện tại.")
+            </div>
+        }
+        else
+        {
+            @foreach (var grp in grouped)
+            {
+                int bFree = grp.Count(c => c.State == "Free");
+                <div class="card border-0 shadow-sm bg-white mb-3">
+                    <div class="card-header bg-light d-flex justify-content-between align-items-center py-2">
+                        <span class="fw-bold text-primary">🏢 @(IsEnglish ? "Building" : "Tòa nhà") @grp.Key</span>
+                        <span class="small">
+                            <span class="badge bg-success me-1">🟢 @bFree @(IsEnglish ? "free" : "trống")</span>
+                            <span class="badge bg-secondary">@grp.Count() @(IsEnglish ? "rooms" : "phòng")</span>
+                        </span>
+                    </div>
+                    <div class="card-body p-3">
+                        <div class="row g-2">
+                            @foreach (var room in grp)
+                            {
+                                string borderCls = room.State switch
+                                {
+                                    "Busy" => "border-danger bg-danger-subtle",
+                                    "Makeup" => "border-warning bg-warning-subtle",
+                                    "Activity" => "border-info bg-info-subtle",
+                                    _ => "border-success bg-success-subtle"
+                                };
+                                string badgeCls = room.State switch
+                                {
+                                    "Busy" => "bg-danger",
+                                    "Makeup" => "bg-warning text-dark",
+                                    "Activity" => "bg-info text-dark",
+                                    _ => "bg-success"
+                                };
+                                string badgeLabel = room.State switch
+                                {
+                                    "Busy" => IsEnglish ? "In Class" : "Đang học",
+                                    "Makeup" => IsEnglish ? "Makeup" : "Giữ chỗ bù",
+                                    "Activity" => IsEnglish ? "Activity" : "Hoạt động",
+                                    _ => IsEnglish ? "Free" : "Đang trống"
+                                };
+
+                                <div class="col-6 col-sm-4 col-md-3 col-xl-2">
+                                    <button type="button"
+                                            class="card w-100 h-100 text-start p-2 border @borderCls tt-room-card-btn"
+                                            @onclick="() => InspectRoomAsync(room)">
+                                        <div class="d-flex justify-content-between align-items-center w-100 mb-1">
+                                            <strong class="text-dark">@room.RoomName</strong>
+                                            <span class="badge @badgeCls" style="font-size: 0.65rem;">@badgeLabel</span>
+                                        </div>
+                                        <div class="small text-muted" style="font-size: 0.72rem;">
+                                            @(IsEnglish ? "Cap" : "SC"): @room.Capacity
+                                            @if (!string.IsNullOrEmpty(room.PeriodBadge))
+                                            {
+                                                <span> • @room.PeriodBadge</span>
+                                            }
+                                        </div>
+                                        @if (!string.IsNullOrEmpty(room.Headline))
+                                        {
+                                            <div class="small fw-semibold text-dark text-truncate w-100 mt-1" style="font-size: 0.74rem;" title="@room.Headline">
+                                                @room.Headline
+                                            </div>
+                                            <div class="small text-secondary text-truncate w-100" style="font-size: 0.7rem;" title="@room.Subline">
+                                                @room.Subline
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <div class="small text-success mt-1" style="font-size: 0.72rem;">
+                                                ✨ @(IsEnglish ? "Ready to book" : "Sẵn sàng sử dụng")
+                                            </div>
+                                        }
+                                    </button>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                </div>
+            }
+        }
+    }
+
+    @* MODAL BLAZOR CHI TIẾT CẢ NGÀY CỦA 1 PHÒNG HỌC (THUẦN C# STATE - 0 RELOAD!) *@
+    @if (_inspectedRoom != null)
+    {
+        <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(15, 23, 42, 0.55);" @onclick="CloseInspect">
+            <div class="modal-dialog modal-lg modal-dialog-centered" @onclick:stopPropagation="true">
+                <div class="modal-content shadow-lg border-0">
+                    <div class="modal-header bg-primary text-white py-2">
+                        <h6 class="modal-title fw-bold mb-0">
+                            🚪 @(IsEnglish ? "Room Schedule" : "Lịch sử dụng Phòng") @_inspectedRoom.RoomName
+                            <span class="badge bg-light text-primary ms-1">@(IsEnglish ? "Cap" : "Sức chứa"): @_inspectedRoom.Capacity</span>
+                            <span class="ms-2 small fw-normal">(@_targetDate.ToString("dd/MM/yyyy"))</span>
+                        </h6>
+                        <button type="button" class="btn-close btn-close-white" @onclick="CloseInspect"></button>
+                    </div>
+                    <div class="modal-body">
+                        @if (!_inspectedDayEvents.Any())
+                        {
+                            <div class="alert alert-success py-3 mb-0">
+                                🟢 @(IsEnglish ? "This room is completely FREE all day on this date!" : "Phòng này TRỐNG hoàn toàn cả ngày hôm nay!")
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="table-responsive">
+                                <table class="table table-sm table-bordered align-middle mb-0 small">
+                                    <thead class="table-light">
+                                        <tr>
+                                            <th>@(IsEnglish ? "Periods" : "Khung tiết")</th>
+                                            <th>@(IsEnglish ? "Type" : "Loại")</th>
+                                            <th>@(IsEnglish ? "Class / Title" : "Lớp / Nội dung")</th>
+                                            <th>@(IsEnglish ? "Details" : "Chi tiết")</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var ev in _inspectedDayEvents)
+                                        {
+                                            <tr>
+                                                <td class="text-nowrap"><span class="badge bg-dark">T@(ev.StartP) → T@(ev.EndP)</span></td>
+                                                <td class="text-nowrap"><span class="badge @ev.BadgeCss">@ev.KindLabel</span></td>
+                                                <td class="fw-semibold">@ev.Title</td>
+                                                <td class="text-muted">@ev.Subtitle</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                    </div>
+                    <div class="modal-footer py-2 d-flex justify-content-between">
+                        <div class="d-flex gap-2">
+                            <a href="/Schedules?roomId=@_inspectedRoom.RoomId&weekDate=@_targetDate.ToString("yyyy-MM-dd")&viewAll=true"
+                               class="btn btn-outline-primary btn-sm">
+                                📅 @(IsEnglish ? "Weekly Room Timetable" : "Xem TKB tuần phòng này")
+                            </a>
+                            @if (IsTeacher)
+                            {
+                                <a href="/MakeupRequests/Create?targetDate=@_targetDate.ToString("yyyy-MM-dd")&startPeriod=@_startPeriod&endPeriod=@_endPeriod"
+                                   class="btn btn-warning btn-sm fw-semibold">
+                                    📝 @(IsEnglish ? "Request Makeup" : "Đăng ký dạy bù")
+                                </a>
+                            }
+                            @if (IsAdmin)
+                            {
+                                <a href="/Schedules/Create" class="btn btn-success btn-sm fw-semibold">
+                                    + @(IsEnglish ? "Add Schedule" : "Xếp lịch mới")
+                                </a>
+                            }
+                        </div>
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="CloseInspect">@(IsEnglish ? "Close" : "Đóng")</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public bool IsEnglish { get; set; }
+    [Parameter] public bool IsAdmin { get; set; }
+    [Parameter] public bool IsTeacher { get; set; }
+
+    private DateTime _targetDate = DateTime.Today;
+    private int _startPeriod = 1;
+    private int _endPeriod = 5;
+    private string _selectedBuilding = "All";
+    private string _statusFilter = "All";
+    private string _searchText = string.Empty;
+    private bool _loading = true;
+
+    private List<string> _buildings = new() { "All" };
+    private List<RoomCardVm> _cards = new();
+    private int _freeCount;
+    private int _busyClassCount;
+    private int _specialCount;
+
+    private RoomCardVm? _inspectedRoom;
+    private List<RoomDayEventVm> _inspectedDayEvents = new();
+
+    private IEnumerable<RoomCardVm> FilteredCards => _cards.Where(c =>
+    {
+        if (_selectedBuilding != "All" && !string.Equals(c.Building, _selectedBuilding, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (_statusFilter == "Free" && c.State != "Free") return false;
+        if (_statusFilter == "Busy" && c.State != "Busy") return false;
+        if (_statusFilter == "Special" && c.State != "Makeup" && c.State != "Activity") return false;
+        if (!string.IsNullOrWhiteSpace(_searchText))
+        {
+            var q = _searchText.Trim();
+            bool match = c.RoomName.Contains(q, StringComparison.OrdinalIgnoreCase)
+                      || (c.Headline?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+                      || (c.Subline?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false);
+            if (!match) return false;
+        }
+        return true;
+    });
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Tự chọn buổi phù hợp theo giờ hiện tại (Sáng / Chiều / Tối)
+        var hour = DateTime.Now.Hour;
+        if (hour >= 12 && hour < 18) { _startPeriod = 6; _endPeriod = 10; }
+        else if (hour >= 18) { _startPeriod = 11; _endPeriod = 13; }
+        await LoadRoomsAsync();
+    }
+
+    private async Task OnDateChanged(ChangeEventArgs e)
+    {
+        if (DateTime.TryParse(e.Value?.ToString(), out var dt))
+        {
+            _targetDate = dt.Date;
+            await LoadRoomsAsync();
+        }
+    }
+
+    private async Task SetSlotAsync(int sp, int ep)
+    {
+        _startPeriod = sp;
+        _endPeriod = ep;
+        await LoadRoomsAsync();
+    }
+
+    private static string ExtractBuilding(string? roomName)
+    {
+        if (string.IsNullOrWhiteSpace(roomName)) return "Khác";
+        var clean = roomName.Trim().ToUpperInvariant();
+        var dot = clean.IndexOf('.');
+        if (dot > 0 && dot <= 4) return clean.Substring(0, dot);
+        if (clean.Length >= 2 && char.IsLetter(clean[0]) && char.IsDigit(clean[1])) return clean.Substring(0, 2);
+        return "Khác";
+    }
+
+    private async Task LoadRoomsAsync()
+    {
+        _loading = true;
+        if (_endPeriod < _startPeriod) _endPeriod = _startPeriod;
+        int vnDay = _targetDate.DayOfWeek == System.DayOfWeek.Sunday ? 8 : (int)_targetDate.DayOfWeek + 1;
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var rooms = await db.Rooms.OrderBy(r => r.RoomName).ToListAsync();
+
+        var daySchedules = (await db.Schedules
+            .Include(s => s.Subject)
+            .Include(s => s.Teacher)
+            .Where(s => s.DayOfWeek == vnDay && s.StartPeriod <= _endPeriod && s.EndPeriod >= _startPeriod)
+            .ToListAsync())
+            .Where(s => (!s.StartDate.HasValue || _targetDate >= s.StartDate.Value.Date) &&
+                        (!s.EndDate.HasValue || _targetDate <= s.EndDate.Value.Date))
+            .ToList();
+
+        var pendingMakeups = await db.MakeupRequests
+            .Include(m => m.Subject)
+            .Include(m => m.Teacher)
+            .Where(m => m.Status == "Pending" && m.RoomId.HasValue && m.RequestType != "CancelSession"
+                     && m.TargetDate == _targetDate && m.StartPeriod <= _endPeriod && m.EndPeriod >= _startPeriod)
+            .ToListAsync();
+
+        var activities = await db.ClassActivityRequests
+            .Include(a => a.SchoolClass)
+            .Where(a => (a.Status == "Pending" || a.Status == "Approved") && a.RoomId.HasValue
+                     && a.TargetDate == _targetDate && a.StartPeriod <= _endPeriod && a.EndPeriod >= _startPeriod)
+            .ToListAsync();
+
+        var list = new List<RoomCardVm>();
+        foreach (var r in rooms)
+        {
+            var sched = daySchedules.FirstOrDefault(s => s.RoomId == r.RoomId);
+            var mk = pendingMakeups.FirstOrDefault(m => m.RoomId == r.RoomId);
+            var act = activities.FirstOrDefault(a => a.RoomId == r.RoomId);
+
+            var vm = new RoomCardVm
+            {
+                RoomId = r.RoomId,
+                RoomName = r.RoomName,
+                Capacity = r.Capacity,
+                Building = ExtractBuilding(r.RoomName),
+                State = "Free"
+            };
+
+            if (sched != null)
+            {
+                vm.State = "Busy";
+                vm.PeriodBadge = $"T{sched.StartPeriod}→{sched.EndPeriod}";
+                vm.Headline = $"{sched.ClassName} — {sched.Subject?.SubjectName}";
+                vm.Subline = $"GV: {sched.Teacher?.FullName}";
+            }
+            else if (mk != null)
+            {
+                vm.State = "Makeup";
+                vm.PeriodBadge = $"T{mk.StartPeriod}→{mk.EndPeriod}";
+                vm.Headline = $"[Chờ duyệt] {mk.ClassName} — {mk.Subject?.SubjectName}";
+                vm.Subline = $"GV: {mk.Teacher?.FullName}";
+            }
+            else if (act != null)
+            {
+                vm.State = "Activity";
+                vm.PeriodBadge = $"T{act.StartPeriod}→{act.EndPeriod}";
+                vm.Headline = $"🎉 {act.Title}";
+                vm.Subline = $"Lớp: {act.SchoolClass?.ClassCode}";
+            }
+
+            list.Add(vm);
+        }
+
+        _cards = list;
+        _buildings = new List<string> { "All" };
+        _buildings.AddRange(list.Select(c => c.Building).Distinct().OrderBy(b => b));
+        _freeCount = list.Count(c => c.State == "Free");
+        _busyClassCount = list.Count(c => c.State == "Busy");
+        _specialCount = list.Count(c => c.State == "Makeup" || c.State == "Activity");
+        _loading = false;
+    }
+
+    private async Task InspectRoomAsync(RoomCardVm room)
+    {
+        _inspectedRoom = room;
+        int vnDay = _targetDate.DayOfWeek == System.DayOfWeek.Sunday ? 8 : (int)_targetDate.DayOfWeek + 1;
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var scheds = (await db.Schedules
+            .Include(s => s.Subject)
+            .Include(s => s.Teacher)
+            .Where(s => s.RoomId == room.RoomId && s.DayOfWeek == vnDay)
+            .ToListAsync())
+            .Where(s => (!s.StartDate.HasValue || _targetDate >= s.StartDate.Value.Date) &&
+                        (!s.EndDate.HasValue || _targetDate <= s.EndDate.Value.Date))
+            .ToList();
+
+        var mks = await db.MakeupRequests
+            .Include(m => m.Subject)
+            .Include(m => m.Teacher)
+            .Where(m => m.RoomId == room.RoomId && m.Status == "Pending" && m.RequestType != "CancelSession" && m.TargetDate == _targetDate)
+            .ToListAsync();
+
+        var acts = await db.ClassActivityRequests
+            .Include(a => a.SchoolClass)
+            .Where(a => a.RoomId == room.RoomId && (a.Status == "Approved" || a.Status == "Pending") && a.TargetDate == _targetDate)
+            .ToListAsync();
+
+        var events = new List<RoomDayEventVm>();
+        foreach (var s in scheds)
+        {
+            events.Add(new RoomDayEventVm
+            {
+                StartP = s.StartPeriod,
+                EndP = s.EndPeriod,
+                KindLabel = s.ScheduleType == "Makeup" ? (IsEnglish ? "Makeup" : "Dạy bù") : (IsEnglish ? "Regular" : "Chính khóa"),
+                BadgeCss = s.ScheduleType == "Makeup" ? "bg-warning text-dark" : "bg-primary",
+                Title = $"{s.Subject?.SubjectName} ({s.ClassName})",
+                Subtitle = $"GV: {s.Teacher?.FullName}" + (string.IsNullOrWhiteSpace(s.Note) ? "" : $" • {s.Note}")
+            });
+        }
+        foreach (var m in mks)
+        {
+            events.Add(new RoomDayEventVm
+            {
+                StartP = m.StartPeriod,
+                EndP = m.EndPeriod,
+                KindLabel = IsEnglish ? "Pending FCFS" : "Chờ duyệt bù",
+                BadgeCss = "bg-warning text-dark",
+                Title = $"{m.Subject?.SubjectName} ({m.ClassName})",
+                Subtitle = $"GV: {m.Teacher?.FullName}"
+            });
+        }
+        foreach (var a in acts)
+        {
+            events.Add(new RoomDayEventVm
+            {
+                StartP = a.StartPeriod,
+                EndP = a.EndPeriod,
+                KindLabel = IsEnglish ? "Activity" : "Hoạt động lớp",
+                BadgeCss = "bg-success",
+                Title = $"{a.Title} ({a.SchoolClass?.ClassCode})",
+                Subtitle = a.ActivityType
+            });
+        }
+
+        _inspectedDayEvents = events.OrderBy(e => e.StartP).ToList();
+    }
+
+    private void CloseInspect()
+    {
+        _inspectedRoom = null;
+        _inspectedDayEvents.Clear();
+    }
+
+    private sealed class RoomCardVm
+    {
+        public int RoomId { get; set; }
+        public string RoomName { get; set; } = string.Empty;
+        public int Capacity { get; set; }
+        public string Building { get; set; } = string.Empty;
+        public string State { get; set; } = "Free";
+        public string? PeriodBadge { get; set; }
+        public string? Headline { get; set; }
+        public string? Subline { get; set; }
+    }
+
+    private sealed class RoomDayEventVm
+    {
+        public int StartP { get; set; }
+        public int EndP { get; set; }
+        public string KindLabel { get; set; } = string.Empty;
+        public string BadgeCss { get; set; } = string.Empty;
+        public string Title { get; set; } = string.Empty;
+        public string Subtitle { get; set; } = string.Empty;
+    }
+}

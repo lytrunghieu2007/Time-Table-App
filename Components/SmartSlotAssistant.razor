@@ -1,0 +1,268 @@
+@inject IDbContextFactory<TimetableContext> DbFactory
+@inject IJSRuntime JS
+
+<div class="card border-primary border-opacity-50 bg-light p-3 mb-3">
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-2 gap-1">
+        <strong class="text-primary small">✨ @(IsEnglish ? "Smart Common Free-Slot Finder (Blazor Server)" : "Trợ lý Blazor: Tìm buổi CẢ LỚP + GIẢNG VIÊN + PHÒNG đều trống")</strong>
+        <button type="button" class="btn btn-primary btn-sm py-0 fw-semibold" @onclick="ScanCommonSlotsAsync">
+            🔍 @(IsEnglish ? "Scan Week" : "Quét lịch trống tuần")
+        </button>
+    </div>
+
+    <div class="row g-2 mb-2">
+        <div class="col-md-4">
+            <label class="form-label small fw-bold mb-1">🏫 @(IsEnglish ? "Class to check" : "Lớp cần tìm buổi bù")</label>
+            <select class="form-select form-select-sm" @bind="_selectedClass" @bind:after="ScanCommonSlotsAsync">
+                @foreach (var cls in _classes)
+                {
+                    <option value="@cls">@cls</option>
+                }
+            </select>
+        </div>
+        <div class="col-6 col-md-3">
+            <label class="form-label small fw-bold mb-1">📅 @(IsEnglish ? "Week of" : "Tuần bắt đầu từ")</label>
+            <input type="date" class="form-control form-control-sm" value="@_weekDate.ToString("yyyy-MM-dd")" @onchange="OnWeekChanged" />
+        </div>
+        <div class="col-6 col-md-3">
+            <label class="form-label small fw-bold mb-1">⏰ @(IsEnglish ? "Slot length" : "Độ dài buổi")</label>
+            <select class="form-select form-select-sm" @bind="_slotMode" @bind:after="ScanCommonSlotsAsync">
+                <option value="4">@(IsEnglish ? "4 periods (1→4 / 6→9)" : "4 tiết (Sáng 1→4 / Chiều 6→9)")</option>
+                <option value="5">@(IsEnglish ? "5 periods (1→5 / 6→10)" : "5 tiết (Sáng 1→5 / Chiều 6→10)")</option>
+                <option value="eve">@(IsEnglish ? "Evening (11→13)" : "Buổi tối (11→13)")</option>
+            </select>
+        </div>
+        <div class="col-12 col-md-2">
+            <label class="form-label small fw-bold mb-1">🏢 @(IsEnglish ? "Building" : "Ưu tiên tòa")</label>
+            <select class="form-select form-select-sm" @bind="_preferredBuilding" @bind:after="ScanCommonSlotsAsync">
+                <option value="All">@(IsEnglish ? "All" : "Tất cả")</option>
+                <option value="C2">C2</option>
+                <option value="C3">C3</option>
+                <option value="C5">C5</option>
+                <option value="C6">C6</option>
+            </select>
+        </div>
+    </div>
+
+    @if (_scanned)
+    {
+        if (!_suggestions.Any())
+        {
+            <div class="alert alert-warning py-1 px-2 small mb-0">
+                @(IsEnglish
+                    ? "No common free slot found for both class and lecturer in this week. Try another week or building."
+                    : "Không tìm thấy khung giờ nào mà cả lớp, giảng viên và phòng đều trống trong tuần này. Hãy thử chọn tuần khác!")
+            </div>
+        }
+        else
+        {
+            <div class="d-flex justify-content-between align-items-center small text-secondary mb-1">
+                <span>
+                    @(IsEnglish
+                        ? $"Found {_suggestions.Count} conflict-free slot(s) (Class + Lecturer + Room + FCFS clear) — click to auto-fill:"
+                        : $"Tìm thấy {_suggestions.Count} buổi TRỐNG CHUNG (Lớp + GV + Phòng rảnh & không dính FCFS) — bấm để tự điền:")
+                </span>
+                @if (!string.IsNullOrEmpty(_appliedNote))
+                {
+                    <span class="badge bg-success">✅ @_appliedNote</span>
+                }
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+                @foreach (var s in _suggestions.Take(10))
+                {
+                    bool isPicked = _pickedKey == s.Key;
+                    <button type="button"
+                            class="btn @(isPicked ? "btn-primary" : "btn-outline-primary bg-white") btn-sm text-start py-1 px-2"
+                            style="font-size: 0.77rem;"
+                            @onclick="() => ApplySlotAsync(s)">
+                        <div class="fw-bold">@s.DayLabel (@s.Date.ToString("dd/MM")) • T@(s.StartP)→@(s.EndP)</div>
+                        <div class="@(isPicked ? "text-light" : "text-muted")" style="font-size: 0.71rem;">
+                            🚪 @(IsEnglish ? "Pick" : "Gợi ý"): <strong>@s.SuggestedRoomName</strong> (+@(Math.Max(0, s.FreeRoomCount - 1)) @(IsEnglish ? "free" : "phòng"))
+                        </div>
+                    </button>
+                }
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public int TeacherId { get; set; }
+    [Parameter] public bool IsEnglish { get; set; }
+    [Parameter] public string? InitialClass { get; set; }
+
+    private List<string> _classes = new();
+    private string _selectedClass = string.Empty;
+    private DateTime _weekDate = DateTime.Today;
+    private string _slotMode = "4";
+    private string _preferredBuilding = "All";
+    private bool _scanned;
+    private string? _pickedKey;
+    private string? _appliedNote;
+    private List<SmartSlotVm> _suggestions = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _classes = await db.Classes.OrderBy(c => c.ClassCode).Select(c => c.ClassCode).ToListAsync();
+        if (!string.IsNullOrWhiteSpace(InitialClass) && _classes.Contains(InitialClass, StringComparer.OrdinalIgnoreCase))
+        {
+            _selectedClass = _classes.First(c => string.Equals(c, InitialClass, StringComparison.OrdinalIgnoreCase));
+        }
+        else if (_classes.Any())
+        {
+            _selectedClass = _classes[0];
+        }
+
+        if (!string.IsNullOrEmpty(_selectedClass))
+        {
+            await ScanCommonSlotsAsync();
+        }
+    }
+
+    private async Task OnWeekChanged(ChangeEventArgs e)
+    {
+        if (DateTime.TryParse(e.Value?.ToString(), out var dt))
+        {
+            _weekDate = dt.Date;
+            await ScanCommonSlotsAsync();
+        }
+    }
+
+    private async Task ScanCommonSlotsAsync()
+    {
+        _suggestions.Clear();
+        _pickedKey = null;
+        _appliedNote = null;
+        if (string.IsNullOrWhiteSpace(_selectedClass))
+        {
+            _scanned = true;
+            return;
+        }
+
+        int diffFromMon = ((int)_weekDate.DayOfWeek + 6) % 7;
+        DateTime weekStart = _weekDate.AddDays(-diffFromMon);
+        DateTime weekEnd = weekStart.AddDays(6);
+
+        var slotsToCheck = _slotMode switch
+        {
+            "5" => new[] { (1, 5), (6, 10) },
+            "eve" => new[] { (11, 13) },
+            _ => new[] { (1, 4), (6, 9) }
+        };
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var allRooms = await db.Rooms.OrderBy(r => r.RoomName).ToListAsync();
+        if (_preferredBuilding != "All")
+        {
+            allRooms = allRooms.Where(r => r.RoomName.StartsWith(_preferredBuilding + ".", StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+
+        var schedules = await db.Schedules.ToListAsync();
+        var pendingMakeups = await db.MakeupRequests
+            .Where(m => m.Status == "Pending" && m.RequestType != "CancelSession" && m.TargetDate >= weekStart && m.TargetDate <= weekEnd)
+            .ToListAsync();
+        var activities = await db.ClassActivityRequests
+            .Include(a => a.SchoolClass)
+            .Where(a => (a.Status == "Approved" || a.Status == "Pending") && a.TargetDate >= weekStart && a.TargetDate <= weekEnd)
+            .ToListAsync();
+
+        string targetCls = _selectedClass.Trim();
+
+        for (int day = 2; day <= 7; day++) // Thứ 2 -> Thứ 7
+        {
+            var curDate = weekStart.AddDays(day - 2);
+            if (curDate < DateTime.Today) continue;
+
+            var activeDayScheds = schedules.Where(s =>
+                s.DayOfWeek == day &&
+                (!s.StartDate.HasValue || curDate >= s.StartDate.Value.Date) &&
+                (!s.EndDate.HasValue || curDate <= s.EndDate.Value.Date)).ToList();
+
+            foreach (var (sp, ep) in slotsToCheck)
+            {
+                var overlapScheds = activeDayScheds.Where(s => s.StartPeriod <= ep && s.EndPeriod >= sp).ToList();
+                var overlapPending = pendingMakeups.Where(m => m.TargetDate == curDate && m.StartPeriod <= ep && m.EndPeriod >= sp).ToList();
+                var overlapActs = activities.Where(a => a.TargetDate == curDate && a.StartPeriod <= ep && a.EndPeriod >= sp).ToList();
+
+                // 1. Kiểm tra lớp có rảnh không (TKB + FCFS Pending + Hoạt động toàn lớp)
+                bool classBusy = overlapScheds.Any(s => s.GetClassList().Any(c => string.Equals(c, targetCls, StringComparison.OrdinalIgnoreCase)))
+                    || overlapPending.Any(m => m.GetClassList().Any(c => string.Equals(c, targetCls, StringComparison.OrdinalIgnoreCase)))
+                    || overlapActs.Any(a => a.ParticipantScope == "All" && a.SchoolClass != null && string.Equals(a.SchoolClass.ClassCode, targetCls, StringComparison.OrdinalIgnoreCase));
+                if (classBusy) continue;
+
+                // 2. Kiểm tra Giảng viên có rảnh không (TKB + FCFS Pending)
+                bool teacherBusy = TeacherId > 0 && (
+                    overlapScheds.Any(s => s.TeacherId == TeacherId) ||
+                    overlapPending.Any(m => m.TeacherId == TeacherId));
+                if (teacherBusy) continue;
+
+                // 3. Tìm phòng học trống
+                var busyRoomIds = overlapScheds.Select(s => s.RoomId)
+                    .Concat(overlapPending.Where(m => m.RoomId.HasValue).Select(m => m.RoomId!.Value))
+                    .Concat(overlapActs.Where(a => a.RoomId.HasValue).Select(a => a.RoomId!.Value))
+                    .ToHashSet();
+
+                var freeRooms = allRooms.Where(r => !busyRoomIds.Contains(r.RoomId)).ToList();
+                if (!freeRooms.Any()) continue;
+
+                var bestRoom = freeRooms[0];
+                _suggestions.Add(new SmartSlotVm
+                {
+                    Key = $"{curDate:yyyyMMdd}-{sp}-{ep}",
+                    Date = curDate,
+                    DayLabel = DayLabelVn(day, IsEnglish),
+                    StartP = sp,
+                    EndP = ep,
+                    SuggestedRoomId = bestRoom.RoomId,
+                    SuggestedRoomName = bestRoom.RoomName,
+                    FreeRoomCount = freeRooms.Count
+                });
+            }
+        }
+
+        _scanned = true;
+    }
+
+    private async Task ApplySlotAsync(SmartSlotVm s)
+    {
+        _pickedKey = s.Key;
+        _appliedNote = IsEnglish
+            ? $"Filled {s.Date:dd/MM} P{s.StartP}-{s.EndP} ({s.SuggestedRoomName})"
+            : $"Đã điền {s.Date:dd/MM} T{s.StartP}-{s.EndP} ({s.SuggestedRoomName})";
+
+        await JS.InvokeVoidAsync(
+            "ttSelectFreeRoom",
+            s.SuggestedRoomId,
+            s.Date.ToString("yyyy-MM-dd"),
+            s.StartP,
+            s.EndP,
+            "mkRoomId",
+            "mkTargetDate",
+            "mkStart",
+            "mkEnd",
+            "");
+    }
+
+    private static string DayLabelVn(int vnDay, bool en) => vnDay switch
+    {
+        2 => en ? "Mon" : "Thứ 2",
+        3 => en ? "Tue" : "Thứ 3",
+        4 => en ? "Wed" : "Thứ 4",
+        5 => en ? "Thu" : "Thứ 5",
+        6 => en ? "Fri" : "Thứ 6",
+        7 => en ? "Sat" : "Thứ 7",
+        _ => en ? "Sun" : "Chủ nhật"
+    };
+
+    private sealed class SmartSlotVm
+    {
+        public string Key { get; set; } = string.Empty;
+        public DateTime Date { get; set; }
+        public string DayLabel { get; set; } = string.Empty;
+        public int StartP { get; set; }
+        public int EndP { get; set; }
+        public int SuggestedRoomId { get; set; }
+        public string SuggestedRoomName { get; set; } = string.Empty;
+        public int FreeRoomCount { get; set; }
+    }
+}

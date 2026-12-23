@@ -123,8 +123,13 @@
                 </summary>
                 <div class="row g-2 mt-2 align-items-center">
                     <div class="col-md-7">
-                        <input type="password" name="geminiApiKey" class="form-control form-control-sm"
-                               placeholder="@(hasSavedKey ? Lang.T("Để trống để dùng Key đã lưu sẵn, hoặc dán Key mới để thay thế...", "Leave blank to use saved key, or paste a new key...") : Lang.T("Dán Gemini API Key (tùy chọn — để trống vẫn đọc nội bộ cực chuẩn)", "Paste Gemini API Key (optional — local parser works offline)"))" />
+                        <div class="input-group input-group-sm">
+                            <input type="password" name="geminiApiKey" id="studentGeminiKeyInput" class="form-control"
+                                   placeholder="@(hasSavedKey ? Lang.T("Để trống để dùng Key đã lưu sẵn, hoặc dán Key mới để thay thế...", "Leave blank to use saved key, or paste a new key...") : Lang.T("Dán Gemini API Key (tùy chọn — để trống vẫn đọc nội bộ cực chuẩn)", "Paste Gemini API Key (optional — local parser works offline)"))" />
+                            <button type="button" class="btn btn-outline-primary fw-semibold" onclick="testStudentGeminiApi()">
+                                🔌 @Lang.T("Kiểm tra kết nối AI", "Test AI")
+                            </button>
+                        </div>
                     </div>
                     <div class="col-md-5">
                         <div class="form-check">
@@ -135,7 +140,31 @@
                         </div>
                     </div>
                 </div>
+                <div id="studentGeminiTestBox" class="alert d-none mt-2 mb-0 py-2 small"></div>
             </details>
+            <script>
+                async function testStudentGeminiApi() {
+                    const box = document.getElementById('studentGeminiTestBox');
+                    const keyInput = document.getElementById('studentGeminiKeyInput');
+                    const saveCb = document.getElementById('saveKeyStudentCb');
+                    const tokenEl = document.querySelector('input[name="__RequestVerificationToken"]');
+                    box.className = 'alert alert-info mt-2 mb-0 py-2 small';
+                    box.textContent = '⏳ Đang kiểm tra kết nối trực tiếp tới Google Gemini AI...';
+                    const fd = new FormData();
+                    if (keyInput && keyInput.value.trim()) fd.append('apiKey', keyInput.value.trim());
+                    fd.append('saveApiKey', saveCb && saveCb.checked ? 'true' : 'false');
+                    if (tokenEl) fd.append('__RequestVerificationToken', tokenEl.value);
+                    try {
+                        const r = await fetch('@Url.Action("TestApiKey", "ExcelImport")', { method: 'POST', body: fd });
+                        const d = await r.json();
+                        box.className = d.success ? 'alert alert-success mt-2 mb-0 py-2 small fw-semibold' : 'alert alert-danger mt-2 mb-0 py-2 small fw-semibold';
+                        box.textContent = (d.success ? '✅ ' : '❌ ') + d.message;
+                    } catch (e) {
+                        box.className = 'alert alert-danger mt-2 mb-0 py-2 small';
+                        box.textContent = '❌ Lỗi kiểm tra kết nối: ' + e;
+                    }
+                }
+            </script>
         </form>
     </div>
 </div>

@@ -16,6 +16,7 @@ namespace TimetableApp.Controllers
         private readonly TimetableContext _context;
         private readonly LanguageService _lang;
         private readonly AiStudentImportService _studentImport;
+        private readonly GeminiApiClientService _gemini;
         private readonly IConfiguration _config;
         private readonly IWebHostEnvironment _env;
         private readonly AuditLogService _audit;
@@ -24,6 +25,7 @@ namespace TimetableApp.Controllers
             TimetableContext context,
             LanguageService lang,
             AiStudentImportService studentImport,
+            GeminiApiClientService gemini,
             IConfiguration config,
             IWebHostEnvironment env,
             AuditLogService audit)
@@ -31,6 +33,7 @@ namespace TimetableApp.Controllers
             _context = context;
             _lang = lang;
             _studentImport = studentImport;
+            _gemini = gemini;
             _config = config;
             _env = env;
             _audit = audit;
@@ -38,27 +41,18 @@ namespace TimetableApp.Controllers
 
         private void PopulateApiKeyState()
         {
-            var savedKey = _config["AiSettings:GeminiApiKey"]?.Trim();
+            var savedKey = _gemini.GetActiveApiKey();
             ViewBag.HasSavedApiKey = !string.IsNullOrWhiteSpace(savedKey);
-            if (!string.IsNullOrWhiteSpace(savedKey) && savedKey.Length > 8)
+            ViewBag.ActiveGeminiModel = _gemini.GetConfiguredModel();
+            if (!string.IsNullOrWhiteSpace(savedKey))
             {
-                ViewBag.MaskedApiKey = $"{savedKey.Substring(0, 6)}...{savedKey.Substring(savedKey.Length - 4)}";
+                ViewBag.MaskedApiKey = GeminiApiClientService.MaskApiKey(savedKey);
             }
         }
 
         private async Task SaveLocalApiKeyAsync(string apiKey)
         {
-            var path = Path.Combine(_env.ContentRootPath, "appsettings.Local.json");
-            var payload = new
-            {
-                AiSettings = new
-                {
-                    GeminiApiKey = apiKey.Trim(),
-                    GeminiModel = _config["AiSettings:GeminiModel"] ?? "gemini-3.8-flash"
-                }
-            };
-            var json = JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
-            await System.IO.File.WriteAllTextAsync(path, json);
+            await _gemini.SaveLocalApiKeyAsync(apiKey);
         }
 
         private async Task SyncUnlinkedStudentsAsync()

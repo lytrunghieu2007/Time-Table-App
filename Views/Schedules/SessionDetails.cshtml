@@ -1,0 +1,419 @@
+@model IEnumerable<TimetableApp.Models.Schedule>
+
+@{
+    DateTime targetDate = ViewBag.TargetDate is DateTime dt ? dt : DateTime.Today;
+    int vnDay = ViewBag.VnDay is int vd ? vd : 2;
+    string session = ViewBag.Session as string ?? "Morning";
+    int selectedSemId = ViewBag.SelectedSemesterId is int sid ? sid : 0;
+    string selectedBuilding = ViewBag.SelectedBuilding as string ?? "All";
+    string queryText = ViewBag.Query as string ?? string.Empty;
+    var buildingCounts = ViewBag.BuildingCounts as Dictionary<string, int> ?? new Dictionary<string, int>();
+    int totalSessionSchedules = ViewBag.TotalSessionSchedules is int ts ? ts : 0;
+    int distinctClassCount = ViewBag.DistinctClassCount is int dc ? dc : 0;
+    int makeupCount = ViewBag.MakeupCount is int mc ? mc : 0;
+    int combinedCount = ViewBag.CombinedClassCount is int cc ? cc : 0;
+    int allRoomsCount = ViewBag.AllRoomsCount is int arc ? arc : 0;
+    int busyRoomsCount = ViewBag.BusyRoomsCount is int brc ? brc : 0;
+    var freeRooms = ViewBag.FreeRooms as List<TimetableApp.Models.Room> ?? new List<TimetableApp.Models.Room>();
+    var activities = ViewBag.Activities as List<TimetableApp.Models.ClassActivityRequest> ?? new List<TimetableApp.Models.ClassActivityRequest>();
+    var periods = ViewBag.Periods as List<TimetableApp.Models.Period> ?? new List<TimetableApp.Models.Period>();
+    var periodLookup = periods.ToDictionary(p => p.PeriodNumber, p => p);
+    bool isAdmin = ViewBag.IsAdmin == true;
+
+    string sessionTitle = session switch
+    {
+        "Afternoon" => Lang.T("Buổi Chiều (Tiết 6 → 10)", "Afternoon Session (P6 → P10)"),
+        "Evening" => Lang.T("Buổi Tối (Tiết 11 → 13)", "Evening Session (P11 → P13)"),
+        "All" => Lang.T("Cả ngày (Tiết 1 → 13)", "Full Day (P1 → P13)"),
+        _ => Lang.T("Buổi Sáng (Tiết 1 → 5)", "Morning Session (P1 → P5)")
+    };
+
+    string sessionEmoji = session switch
+    {
+        "Afternoon" => "🌤️",
+        "Evening" => "🌙",
+        "All" => "📅",
+        _ => "☀️"
+    };
+
+    ViewData["Title"] = $"{Lang.DayName(vnDay)} {targetDate:dd/MM/yyyy} — {sessionTitle}";
+    string dateIso = targetDate.ToString("yyyy-MM-dd");
+    string prevDateIso = targetDate.AddDays(-1).ToString("yyyy-MM-dd");
+    string nextDateIso = targetDate.AddDays(1).ToString("yyyy-MM-dd");
+
+    string GetSpanTime(int startP, int endP)
+    {
+        periodLookup.TryGetValue(startP, out var pStart);
+        periodLookup.TryGetValue(endP, out var pEnd);
+        if (pStart == null || pEnd == null) return string.Empty;
+        if (startP == endP) return pStart.TimeRange ?? string.Empty;
+        var st = pStart.TimeRange?.Split('-').FirstOrDefault()?.Trim();
+        var en = pEnd.TimeRange?.Split('-').LastOrDefault()?.Trim();
+        return (!string.IsNullOrEmpty(st) && !string.IsNullOrEmpty(en)) ? $"{st} - {en}" : string.Empty;
+    }
+
+    string GetBuilding(string? rName)
+    {
+        if (string.IsNullOrWhiteSpace(rName)) return "Khác";
+        var clean = rName.Trim().ToUpperInvariant();
+        var dot = clean.IndexOf('.');
+        if (dot > 0 && dot <= 4) return clean.Substring(0, dot);
+        if (clean.Length >= 2 && char.IsLetter(clean[0]) && char.IsDigit(clean[1])) return clean.Substring(0, 2);
+        return "Khác";
+    }
+
+    var freeRoomsByBldg = freeRooms
+        .GroupBy(r => GetBuilding(r.RoomName))
+        .OrderBy(g => g.Key)
+        .ToList();
+}
+
+@* ================= TIÊU ĐỀ & ĐIỀU HƯỚNG NGÀY / BUỔI ================= *@
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
+    <div>
+        <h2 class="text-primary fw-bold mb-0">
+            @sessionEmoji @Lang.DayName(vnDay), @targetDate.ToString("dd/MM/yyyy") — @sessionTitle
+        </h2>
+        <div class="small text-muted mt-1">
+            @Lang.T("Thống kê chi tiết toàn bộ lịch học các lớp, phân bổ tòa nhà và danh sách phòng còn trống trong buổi này.", "Detailed breakdown of all class schedules, building utilization, and available rooms for this session.")
+        </div>
+    </div>
+
+    <div class="d-flex flex-wrap gap-2">
+        <div class="btn-group btn-group-sm">
+            <a asp-action="SessionDetails" asp-route-date="@prevDateIso" asp-route-session="@session" asp-route-semesterId="@selectedSemId" class="btn btn-outline-primary">◀ @Lang.T("Ngày trước", "Prev Day")</a>
+            <a asp-action="SessionDetails" asp-route-date="@nextDateIso" asp-route-session="@session" asp-route-semesterId="@selectedSemId" class="btn btn-outline-primary">@Lang.T("Ngày sau", "Next Day") ▶</a>
+        </div>
+        <a asp-action="Index" asp-route-weekDate="@dateIso" asp-route-semesterId="@selectedSemId" class="btn btn-secondary btn-sm fw-semibold">
+            ← @Lang.T("Quay lại Thời khóa biểu tuần", "Back to Weekly Timetable")
+        </a>
+    </div>
+</div>
+
+@* ================= CHUYỂN NHANH BUỔI SÁNG / CHIỀU / TỐI / CẢ NGÀY ================= *@
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <div class="btn-group btn-group-sm" role="group">
+        <a asp-action="SessionDetails" asp-route-date="@dateIso" asp-route-session="Morning" asp-route-semesterId="@selectedSemId"
+           class="btn @(session == "Morning" ? "btn-warning text-dark fw-bold" : "btn-outline-secondary")">
+            ☀️ @Lang.T("Buổi Sáng (T1→5)", "Morning (P1→5)")
+        </a>
+        <a asp-action="SessionDetails" asp-route-date="@dateIso" asp-route-session="Afternoon" asp-route-semesterId="@selectedSemId"
+           class="btn @(session == "Afternoon" ? "btn-info text-dark fw-bold" : "btn-outline-secondary")">
+            🌤️ @Lang.T("Buổi Chiều (T6→10)", "Afternoon (P6→10)")
+        </a>
+        <a asp-action="SessionDetails" asp-route-date="@dateIso" asp-route-session="Evening" asp-route-semesterId="@selectedSemId"
+           class="btn @(session == "Evening" ? "btn-dark fw-bold" : "btn-outline-secondary")">
+            🌙 @Lang.T("Buổi Tối (T11→13)", "Evening (P11→13)")
+        </a>
+        <a asp-action="SessionDetails" asp-route-date="@dateIso" asp-route-session="All" asp-route-semesterId="@selectedSemId"
+           class="btn @(session == "All" ? "btn-primary fw-bold" : "btn-outline-secondary")">
+            📅 @Lang.T("Cả ngày", "Full Day")
+        </a>
+    </div>
+
+    <form method="get" asp-action="SessionDetails" class="d-flex align-items-center gap-2">
+        <input type="hidden" name="session" value="@session" />
+        <input type="hidden" name="semesterId" value="@selectedSemId" />
+        <label class="small fw-bold text-secondary mb-0">@Lang.T("Chọn ngày:", "Date:")</label>
+        <input type="date" name="date" value="@dateIso" class="form-control form-control-sm" style="width: 145px;" onchange="this.form.submit()" />
+    </form>
+</div>
+
+@* ================= 4 THẺ KPI THỐNG KÊ NHANH BUỔI HỌC ================= *@
+<div class="row g-3 mb-3">
+    <div class="col-6 col-lg-3">
+        <div class="card border-0 shadow-sm bg-white p-3 h-100">
+            <div class="small text-muted">📚 @Lang.T("Tổng lịch học buổi này", "Total Sessions")</div>
+            <div class="fs-3 fw-bold text-primary">@totalSessionSchedules</div>
+            <div class="small text-muted">
+                @distinctClassCount @Lang.T("lớp tham gia", "classes")
+                @if (combinedCount > 0)
+                {
+                    <span>• <strong class="text-warning">@combinedCount @Lang.T("lớp ghép", "merged")</strong></span>
+                }
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-lg-3">
+        <div class="card border-0 shadow-sm bg-white p-3 h-100">
+            <div class="small text-muted">🏢 @Lang.T("Phân bổ theo Tòa nhà", "By Building")</div>
+            <div class="d-flex flex-wrap gap-1 mt-2">
+                @if (!buildingCounts.Any())
+                {
+                    <span class="text-muted small">-</span>
+                }
+                else
+                {
+                    foreach (var kv in buildingCounts)
+                    {
+                        <a asp-action="SessionDetails" asp-route-date="@dateIso" asp-route-session="@session" asp-route-semesterId="@selectedSemId" asp-route-building="@kv.Key"
+                           class="badge @(string.Equals(selectedBuilding, kv.Key, StringComparison.OrdinalIgnoreCase) ? "bg-primary" : "bg-light text-dark border") text-decoration-none py-1 px-2">
+                            @kv.Key: <strong>@kv.Value</strong>
+                        </a>
+                    }
+                }
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-lg-3">
+        <div class="card border-0 shadow-sm bg-white p-3 h-100">
+            <div class="small text-muted">🚪 @Lang.T("Tình trạng Phòng học", "Room Status")</div>
+            <div class="fs-4 fw-bold text-success mt-1">@freeRooms.Count <span class="fs-6 fw-normal text-muted">@Lang.T("phòng trống", "free")</span></div>
+            <div class="small text-muted">@Lang.T($"Đang sử dụng: {busyRoomsCount}/{allRoomsCount} phòng", $"Occupied: {busyRoomsCount}/{allRoomsCount} rooms")</div>
+        </div>
+    </div>
+    <div class="col-6 col-lg-3">
+        <div class="card border-0 shadow-sm bg-white p-3 h-100">
+            <div class="small text-muted">⚡ @Lang.T("Dạy bù & Hoạt động lớp", "Makeup & Activities")</div>
+            <div class="mt-2 d-flex flex-wrap gap-2">
+                <span class="badge bg-warning text-dark py-1 px-2">⚡ @makeupCount @Lang.T("học bù", "makeup")</span>
+                <span class="badge bg-success py-1 px-2">🎉 @activities.Count @Lang.T("hoạt động", "activities")</span>
+            </div>
+        </div>
+    </div>
+</div>
+
+@* ================= THANH LỌC THEO TÒA NHÀ & TÌM KIẾM NHANH ================= *@
+<div class="card border-0 shadow-sm bg-white p-3 mb-3">
+    <form method="get" asp-action="SessionDetails" class="row g-2 align-items-center">
+        <input type="hidden" name="date" value="@dateIso" />
+        <input type="hidden" name="session" value="@session" />
+        <input type="hidden" name="semesterId" value="@selectedSemId" />
+
+        <div class="col-md-5 d-flex flex-wrap gap-1 align-items-center">
+            <span class="small fw-bold text-secondary me-1">🏢 @Lang.T("Tòa:", "Bldg:")</span>
+            @{
+                var bldgTabs = new[] { "All", "C2", "C3", "C5", "C6" };
+            }
+            @foreach (var b in bldgTabs)
+            {
+                bool activeB = string.Equals(selectedBuilding, b, StringComparison.OrdinalIgnoreCase);
+                string labelB = b == "All" ? Lang.T("Tất cả", "All") : b;
+                <a asp-action="SessionDetails"
+                   asp-route-date="@dateIso"
+                   asp-route-session="@session"
+                   asp-route-semesterId="@selectedSemId"
+                   asp-route-building="@b"
+                   asp-route-q="@queryText"
+                   class="btn btn-sm @(activeB ? "btn-primary fw-semibold" : "btn-outline-secondary")">
+                    @labelB
+                </a>
+            }
+        </div>
+
+        <div class="col-md-5">
+            <input type="text" name="q" id="sessionLiveSearch" value="@queryText" class="form-control form-control-sm"
+                   placeholder="🔍 @Lang.T("Tìm nhanh lớp, môn học, giảng viên, phòng...", "Search class, subject, lecturer, room...")"
+                   oninput="filterSessionRows()" />
+        </div>
+
+        <div class="col-md-2 d-flex gap-1">
+            <button type="submit" class="btn btn-success btn-sm flex-grow-1">@Lang.T("Lọc", "Filter")</button>
+            <a asp-action="SessionDetails" asp-route-date="@dateIso" asp-route-session="@session" asp-route-semesterId="@selectedSemId" class="btn btn-outline-secondary btn-sm">@Lang.T("Xóa", "Clear")</a>
+        </div>
+    </form>
+</div>
+
+@* ================= BẢNG DANH SÁCH CHI TIẾT TOÀN BỘ LỊCH HỌC TRONG BUỔI ================= *@
+<div class="card border-0 shadow-sm bg-white mb-4">
+    <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center">
+        <span class="fw-bold">📋 @Lang.T("Danh sách lịch học các lớp trong buổi", "All Class Schedules in This Session")</span>
+        <span class="badge bg-info text-dark" id="sessionShownCount">@Model.Count() @Lang.T("lịch học", "session(s)")</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-bordered table-hover table-striped align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th style="width: 45px;" class="text-center">#</th>
+                    <th style="width: 115px;">@Lang.T("Tiết & Giờ", "Periods")</th>
+                    <th style="width: 105px;">@Lang.T("Tòa / Phòng", "Room")</th>
+                    <th>@Lang.T("Lớp học", "Class(es)")</th>
+                    <th>@Lang.T("Môn học", "Subject")</th>
+                    <th>@Lang.T("Giảng viên", "Lecturer")</th>
+                    <th style="width: 110px;">@Lang.T("Phân loại", "Type")</th>
+                    @if (isAdmin)
+                    {
+                        <th class="text-center" style="width: 140px;">@Lang.T("Thao tác", "Actions")</th>
+                    }
+                </tr>
+            </thead>
+            <tbody>
+                @if (!Model.Any())
+                {
+                    <tr>
+                        <td colspan="@(isAdmin ? 8 : 7)" class="text-center text-muted py-4">
+                            ✨ @Lang.T("Không có lịch học nào trong buổi này (hoặc không khớp bộ lọc).", "No schedules found for this session (or filter).")
+                        </td>
+                    </tr>
+                }
+                else
+                {
+                    int stt = 1;
+                    foreach (var s in Model)
+                    {
+                        var bldg = GetBuilding(s.Room?.RoomName);
+                        var timeTxt = GetSpanTime(s.StartPeriod, s.EndPeriod);
+                        var searchData = $"{s.ClassName} {s.Subject?.SubjectName} {s.Subject?.SubjectCode} {s.Teacher?.FullName} {s.Room?.RoomName} {bldg}".ToLowerInvariant();
+                        <tr class="session-detail-row" data-search="@searchData">
+                            <td class="text-center text-muted small">@(stt++)</td>
+                            <td class="text-nowrap">
+                                <span class="badge @(s.ScheduleType == "Makeup" ? "bg-warning text-dark" : "bg-dark")">
+                                    @Lang.T("Tiết", "P") @s.StartPeriod → @s.EndPeriod
+                                </span>
+                                @if (!string.IsNullOrEmpty(timeTxt))
+                                {
+                                    <div class="small text-muted mt-1" style="font-size: 0.74rem;">🕒 @timeTxt</div>
+                                }
+                            </td>
+                            <td class="text-nowrap">
+                                <span class="badge bg-success">🚪 @(s.Room?.RoomName ?? "-")</span>
+                                <div class="small text-muted" style="font-size: 0.72rem;">@Lang.T("Tòa", "Bldg") @bldg</div>
+                            </td>
+                            <td>
+                                <div class="d-flex flex-wrap gap-1 align-items-center">
+                                    @foreach (var cls in s.GetClassList())
+                                    {
+                                        <a asp-action="Index" asp-route-className="@cls" asp-route-weekDate="@dateIso" asp-route-semesterId="@selectedSemId"
+                                           class="badge bg-primary text-decoration-none" title="@Lang.T($"Xem TKB tuần của lớp {cls}", $"View weekly timetable for {cls}")">
+                                            @cls
+                                        </a>
+                                    }
+                                    @if (s.IsCombinedClass)
+                                    {
+                                        <span class="badge bg-warning text-dark">👥 @Lang.T($"Ghép {s.GetClassList().Count}", $"Merged {s.GetClassList().Count}")</span>
+                                    }
+                                </div>
+                            </td>
+                            <td>
+                                <strong class="@(s.ScheduleType == "Makeup" ? "text-danger" : "text-primary")">@s.Subject?.SubjectName</strong>
+                                @if (!string.IsNullOrWhiteSpace(s.Subject?.SubjectCode))
+                                {
+                                    <span class="text-muted small">(@s.Subject.SubjectCode)</span>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(s.Note))
+                                {
+                                    <div class="small text-muted fst-italic">@s.Note</div>
+                                }
+                            </td>
+                            <td class="text-nowrap small fw-semibold">
+                                @if (s.Teacher != null)
+                                {
+                                    <a asp-action="Index" asp-route-teacherId="@s.TeacherId" asp-route-weekDate="@dateIso" asp-route-semesterId="@selectedSemId"
+                                       class="text-decoration-none text-dark" title="@Lang.T("Xem lịch dạy tuần của GV này", "View weekly schedule of this lecturer")">
+                                        👨‍🏫 @s.Teacher.FullName
+                                    </a>
+                                }
+                            </td>
+                            <td class="text-nowrap">
+                                @if (s.ScheduleType == "Makeup")
+                                {
+                                    <span class="badge bg-warning text-dark">⚡ @Lang.T("Dạy bù", "Makeup")</span>
+                                }
+                                else
+                                {
+                                    <span class="badge bg-primary-subtle text-primary border border-primary-subtle">@Lang.T("Chính khóa", "Regular")</span>
+                                }
+                            </td>
+                            @if (isAdmin)
+                            {
+                                <td class="text-center text-nowrap">
+                                    <div class="d-flex justify-content-center gap-1">
+                                        <a asp-action="Edit" asp-route-id="@s.ScheduleId" class="btn btn-outline-warning btn-sm py-0 px-2">@Lang.T("Sửa", "Edit")</a>
+                                        <a asp-action="Delete" asp-route-id="@s.ScheduleId" class="btn btn-outline-danger btn-sm py-0 px-2">@Lang.T("Xóa", "Del")</a>
+                                    </div>
+                                </td>
+                            }
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@* ================= HOẠT ĐỘNG NGOÀI GIỜ TRONG BUỔI (NẾU CÓ) ================= *@
+@if (activities.Any())
+{
+    <div class="card border-success shadow-sm bg-white mb-4">
+        <div class="card-header bg-success-subtle text-dark fw-bold">
+            🎉 @Lang.T($"Hoạt động ngoài giờ của các lớp trong buổi ({activities.Count})", $"Extracurricular Class Activities in This Session ({activities.Count})")
+        </div>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0 small">
+                <thead class="table-light">
+                    <tr>
+                        <th>@Lang.T("Lớp", "Class")</th>
+                        <th>@Lang.T("Hoạt động", "Activity")</th>
+                        <th>@Lang.T("Tiết", "Periods")</th>
+                        <th>@Lang.T("Địa điểm / Phòng", "Location")</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var act in activities)
+                    {
+                        <tr>
+                            <td><span class="badge bg-primary">@act.SchoolClass?.ClassCode</span></td>
+                            <td><strong>@act.Title</strong> <span class="badge bg-info text-dark ms-1">@act.ActivityType</span></td>
+                            <td><span class="badge bg-dark">@Lang.T("Tiết", "P") @act.StartPeriod → @act.EndPeriod</span></td>
+                            <td>📍 @act.DisplayLocation</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+
+@* ================= DANH SÁCH PHÒNG HỌC ĐANG TRỐNG TRONG BUỔI NÀY ================= *@
+<div class="card border-0 shadow-sm bg-white">
+    <div class="card-header bg-light fw-bold text-success d-flex justify-content-between align-items-center">
+        <span>🚪 @Lang.T($"Phòng học còn trống trong buổi này ({freeRooms.Count}/{allRoomsCount})", $"Available Free Rooms in This Session ({freeRooms.Count}/{allRoomsCount})")</span>
+        <span class="small text-muted fw-normal">@Lang.T("Tiện điều phối chuyển phòng / xếp dạy bù", "Handy for room reassignment & makeup scheduling")</span>
+    </div>
+    <div class="card-body">
+        @if (!freeRooms.Any())
+        {
+            <div class="text-muted small">@Lang.T("Tất cả các phòng đều đã có lịch trong buổi này.", "All rooms are occupied in this session.")</div>
+        }
+        else
+        {
+            <div class="row g-3">
+                @foreach (var grp in freeRoomsByBldg)
+                {
+                    <div class="col-md-6 col-xl-3">
+                        <div class="border rounded p-2 h-100 bg-light">
+                            <div class="fw-bold small text-primary mb-2">🏢 @Lang.T("Tòa", "Building") @grp.Key (@grp.Count() @Lang.T("phòng", "rooms"))</div>
+                            <div class="d-flex flex-wrap gap-1">
+                                @foreach (var r in grp)
+                                {
+                                    <span class="badge bg-success-subtle text-success border border-success-subtle">
+                                        @r.RoomName <span class="opacity-75">(@r.Capacity)</span>
+                                    </span>
+                                }
+                            </div>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+</div>
+
+@section Scripts {
+    <script>
+        function filterSessionRows() {
+            const q = (document.getElementById('sessionLiveSearch')?.value || '').trim().toLowerCase();
+            let shown = 0;
+            document.querySelectorAll('.session-detail-row').forEach(tr => {
+                const text = tr.getAttribute('data-search') || '';
+                const ok = !q || text.includes(q);
+                tr.style.display = ok ? '' : 'none';
+                if (ok) shown++;
+            });
+            const badge = document.getElementById('sessionShownCount');
+            if (badge) {
+                badge.textContent = shown + ' ' + @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Lang.T("lịch học", "session(s)")));
+            }
+        }
+    </script>
+}

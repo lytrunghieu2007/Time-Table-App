@@ -82,17 +82,23 @@ namespace TimetableApp.Services
         private readonly IConfiguration _config;
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly AiUsageGuardService _guard;
+        private readonly GeminiApiClientService _gemini;
 
         static AiExcelImportService()
         {
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         }
 
-        public AiExcelImportService(IConfiguration config, IHttpClientFactory httpClientFactory, AiUsageGuardService guard)
+        public AiExcelImportService(
+            IConfiguration config,
+            IHttpClientFactory httpClientFactory,
+            AiUsageGuardService guard,
+            GeminiApiClientService gemini)
         {
             _config = config;
             _httpClientFactory = httpClientFactory;
             _guard = guard;
+            _gemini = gemini;
         }
 
         public static Dictionary<string, string> ParseAliasRules(string? rawRules)
@@ -178,13 +184,19 @@ namespace TimetableApp.Services
             int userId = 0,
             string? userRole = "Admin")
         {
+            var apiKey = _gemini.GetActiveApiKey(overrideApiKey);
+            bool hasKey = !string.IsNullOrWhiteSpace(apiKey);
+
             // Kiểm tra Cache SHA-256 theo file + quy tắc quy đổi lớp (tải lại đúng file cũ -> 0 token!)
+            // Lưu ý: Nếu đã có API Key thì chỉ dùng lại Cache khi kết quả trong Cache thực sự do AI Gemini sinh ra (UsedAiModel = true)
             var aliasSig = string.Join(";", catalog.CustomAliases.OrderBy(kv => kv.Key).Select(kv => $"{kv.Key}={kv.Value}"));
             var (cacheKey, shortHash) = _guard.ComputeSha256Key("excel_schedule", fileBytes, null, aliasSig);
-            if (_guard.TryGetCached<AiExcelImportResult>(cacheKey, out var cached) && cached != null)
+            if (_guard.TryGetCached<AiExcelImportResult>(cacheKey, out var cached) && cached != null && (!hasKey || cached.UsedAiModel))
             {
                 NormalizeAllRowClasses(cached.Rows, catalog);
-                cached.ParserInfo = $"⚡ Trúng Cache SHA-256 ({shortHash}) — 0 token! Đã nạp ngay {cached.Rows.Count} buổi học từ '{fileName}'.";
+                cached.ParserInfo = cached.UsedAiModel
+                    ? $"⚡ Trúng Cache SHA-256 ({shortHash}) — Kết quả AI Gemini (0 token, nạp ngay {cached.Rows.Count} buổi học từ '{fileName}')."
+                    : $"⚡ Trúng Cache SHA-256 ({shortHash}) — Bộ đọc nội bộ (0 token, nạp ngay {cached.Rows.Count} buổi học từ '{fileName}').";
                 return cached;
             }
 
@@ -212,12 +224,8 @@ namespace TimetableApp.Services
             var autoMap = DetectColumnMap(rawTable);
             var headers = BuildHeaderLabels(rawTable, autoMap.HeaderRowIndex);
 
-            var apiKey = !string.IsNullOrWhiteSpace(overrideApiKey)
-                ? overrideApiKey.Trim()
-                : _config["AiSettings:GeminiApiKey"]?.Trim();
-
             string? aiErrorNote = null;
-            if (!string.IsNullOrWhiteSpace(apiKey))
+            if (hasKey)
             {
                 var (allowed, quota) = await _guard.TryReserveDailyQuotaAsync(userId, userRole);
                 if (!allowed)
@@ -269,7 +277,11 @@ namespace TimetableApp.Services
                 ColumnMap = autoMap,
                 Rows = parsedRows
             };
-            if (parsedRows.Any()) _guard.StoreCached(cacheKey, localRes);
+            // Không bao giờ lưu Cache kết quả nội bộ khi người dùng có gắn API Key nhưng AI bị lỗi tạm thời (tránh khóa Cache 24h)
+            if (!hasKey && aiErrorNote == null && parsedRows.Any())
+            {
+                _guard.StoreCached(cacheKey, localRes);
+            }
             return localRes;
         }
 
@@ -840,67 +852,8 @@ namespace TimetableApp.Services
             return results;
         }
 
-        private async Task<List<string>> DiscoverAvailableGeminiModelsAsync(HttpClient client, string apiKey)
-        {
-            var found = new List<string>();
-            try
-            {
-                using var req = new HttpRequestMessage(HttpMethod.Get, "https://generativelanguage.googleapis.com/v1beta/models");
-                req.Headers.Add("x-goog-api-key", apiKey);
-                var resp = await client.SendAsync(req);
-                if (!resp.IsSuccessStatusCode) return found;
-
-                var json = await resp.Content.ReadAsStringAsync();
-                using var doc = JsonDocument.Parse(json);
-                if (!doc.RootElement.TryGetProperty("models", out var modelsArr)) return found;
-
-                foreach (var m in modelsArr.EnumerateArray())
-                {
-                    var name = m.TryGetProperty("name", out var nProp) ? nProp.GetString() : null;
-                    if (string.IsNullOrWhiteSpace(name)) continue;
-
-                    bool supportsGen = false;
-                    if (m.TryGetProperty("supportedGenerationMethods", out var methods))
-                    {
-                        supportsGen = methods.EnumerateArray().Any(x => x.GetString() == "generateContent");
-                    }
-                    if (!supportsGen) continue;
-
-                    var shortName = name.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
-                        ? name.Substring(7)
-                        : name;
-
-                    if (shortName.Contains("gemini", StringComparison.OrdinalIgnoreCase) &&
-                        !shortName.Contains("embedding", StringComparison.OrdinalIgnoreCase) &&
-                        !shortName.Contains("tts", StringComparison.OrdinalIgnoreCase) &&
-                        !shortName.Contains("image", StringComparison.OrdinalIgnoreCase))
-                    {
-                        found.Add(shortName);
-                    }
-                }
-
-                // Ưu tiên các bản flash mới nhất
-                return found
-                    .OrderByDescending(m => m.Contains("flash", StringComparison.OrdinalIgnoreCase))
-                    .ThenByDescending(m => m, StringComparer.OrdinalIgnoreCase)
-                    .Take(5)
-                    .ToList();
-            }
-            catch
-            {
-                return found;
-            }
-        }
-
         private async Task<(string UsedModel, List<ParsedScheduleRow> Rows)> ParseWithGeminiAsync(List<List<string>> rawTable, ExistingCatalogContext catalog, string apiKey)
         {
-            var configuredModel = _config["AiSettings:GeminiModel"] ?? "gemini-3.8-flash";
-            var sb = new StringBuilder();
-            for (int i = 0; i < rawTable.Count; i++)
-            {
-                sb.AppendLine($"Row {i + 1}: " + string.Join(" | ", rawTable[i]));
-            }
-
             var knownClassesStr = catalog.Classes.Any() ? string.Join(", ", catalog.Classes) : "(chưa có)";
             var knownTeachersStr = catalog.Teachers.Any() ? string.Join(", ", catalog.Teachers) : "(chưa có)";
             var knownSubjectsStr = catalog.Subjects.Any() ? string.Join(", ", catalog.Subjects) : "(chưa có)";
@@ -908,7 +861,32 @@ namespace TimetableApp.Services
                 ? string.Join("; ", catalog.CustomAliases.Select(kv => $"'{kv.Key}' = '{kv.Value}'"))
                 : "(không có)";
 
-            var prompt = $@"Bạn là trợ lý AI bóc tách thời khóa biểu từ file Excel của trường đại học.
+            // Chia nhỏ tự động thành các lô 75 dòng nếu file Excel dài để JSON không bao giờ bị cắt ngang
+            const int chunkSize = 75;
+            int headerKeepCount = Math.Min(3, rawTable.Count);
+            var headerLines = rawTable.Take(headerKeepCount).ToList();
+            var dataLines = rawTable.Skip(headerKeepCount).ToList();
+
+            var allParsed = new List<ParsedScheduleRow>();
+            string lastUsedModel = GeminiApiClientService.DefaultRecommendedModel;
+
+            int totalChunks = Math.Max(1, (int)Math.Ceiling(dataLines.Count / (double)chunkSize));
+            for (int chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++)
+            {
+                var sb = new StringBuilder();
+                for (int h = 0; h < headerLines.Count; h++)
+                {
+                    sb.AppendLine($"Row {h + 1}: " + string.Join(" | ", headerLines[h]));
+                }
+
+                var slice = dataLines.Skip(chunkIdx * chunkSize).Take(chunkSize).ToList();
+                int baseOffset = headerKeepCount + chunkIdx * chunkSize;
+                for (int i = 0; i < slice.Count; i++)
+                {
+                    sb.AppendLine($"Row {baseOffset + i + 1}: " + string.Join(" | ", slice[i]));
+                }
+
+                var prompt = $@"Bạn là trợ lý AI bóc tách thời khóa biểu từ file Excel của trường đại học.
 DANH SÁCH CHUẨN ĐÃ CÓ TRONG HỆ THỐNG:
 - Lớp chuẩn: {knownClassesStr}
 - Môn chuẩn: {knownSubjectsStr}
@@ -925,136 +903,29 @@ QUY TẮC BẮT BUỘC:
 Dữ liệu Excel:
 {sb}";
 
-            var payload = new
-            {
-                contents = new[]
+                var (usedModel, jsonText) = await _gemini.GenerateJsonAsync(apiKey, prompt, perModelTimeoutSeconds: 30);
+                lastUsedModel = usedModel;
+
+                if (string.IsNullOrWhiteSpace(jsonText)) continue;
+
+                var chunkRows = JsonSerializer.Deserialize<List<ParsedScheduleRow>>(jsonText, new JsonSerializerOptions
                 {
-                    new { parts = new[] { new { text = prompt } } }
-                },
-                generationConfig = new
-                {
-                    responseMimeType = "application/json"
-                }
-            };
+                    PropertyNameCaseInsensitive = true
+                }) ?? new List<ParsedScheduleRow>();
 
-            var client = _httpClientFactory.CreateClient();
-            client.Timeout = TimeSpan.FromSeconds(45);
-            var jsonPayload = JsonSerializer.Serialize(payload);
-
-            // Thử model cấu hình + danh sách dự phòng; nếu gặp 404/503/429 sẽ tự thử lại & chuyển sang model dự phòng đang hoạt động!
-            var candidateModels = new List<string>
-            {
-                configuredModel,
-                "gemini-3.8-flash",
-                "gemini-2.5-flash",
-                "gemini-2.5-flash-lite",
-                "gemini-flash-latest"
-            }
-            .Where(m => !string.IsNullOrWhiteSpace(m))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-            HttpResponseMessage? response = null;
-            string usedModel = configuredModel;
-            string lastError = string.Empty;
-            bool discoveredDynamic = false;
-
-            for (int i = 0; i < candidateModels.Count; i++)
-            {
-                var m = candidateModels[i];
-                var url = $"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent";
-
-                // Thử tối đa 2 lần cho cùng 1 model nếu gặp lỗi quá tải tạm thời 503
-                for (int attempt = 0; attempt < 2; attempt++)
-                {
-                    using var reqMsg = new HttpRequestMessage(HttpMethod.Post, url);
-                    reqMsg.Headers.Add("x-goog-api-key", apiKey);
-                    reqMsg.Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
-
-                    response = await client.SendAsync(reqMsg);
-                    if (response.IsSuccessStatusCode)
-                    {
-                        usedModel = m;
-                        break;
-                    }
-
-                    var statusCode = (int)response.StatusCode;
-                    var errBody = await response.Content.ReadAsStringAsync();
-                    lastError = $"HTTP {statusCode} ({m}): {(errBody.Length > 180 ? errBody.Substring(0, 180) : errBody)}";
-
-                    // Nếu quá tải tạm thời (503) ở lần thử đầu, đợi 1.2 giây thử lại 1 lần rồi mới chuyển model khác
-                    if (statusCode == 503 && attempt == 0)
-                    {
-                        await Task.Delay(1200);
-                        continue;
-                    }
-
-                    break;
-                }
-
-                if (response != null && response.IsSuccessStatusCode)
-                {
-                    break;
-                }
-
-                int code = response != null ? (int)response.StatusCode : 0;
-
-                // Lỗi xác thực key sai (401/403) -> dừng ngay
-                if (code == 401 || code == 403)
-                {
-                    break;
-                }
-
-                // Với 404 / 503 / 429 / 500 -> tự hỏi danh sách model sống (/v1beta/models) và thử tiếp model khác!
-                if (i == candidateModels.Count - 1 && !discoveredDynamic)
-                {
-                    discoveredDynamic = true;
-                    var liveModels = await DiscoverAvailableGeminiModelsAsync(client, apiKey);
-                    foreach (var lm in liveModels)
-                    {
-                        if (!candidateModels.Contains(lm, StringComparer.OrdinalIgnoreCase))
-                            candidateModels.Add(lm);
-                    }
-                }
+                allParsed.AddRange(chunkRows);
             }
 
-            if (response == null || !response.IsSuccessStatusCode)
+            for (int i = 0; i < allParsed.Count; i++)
             {
-                throw new InvalidOperationException(lastError);
+                allParsed[i].RowIndex = i + 1;
+                if (string.IsNullOrWhiteSpace(allParsed[i].RoomName))
+                    allParsed[i].RoomName = "Chưa xếp phòng";
+                if (allParsed[i].Credits < 1 || allParsed[i].Credits > 10)
+                    allParsed[i].Credits = 3;
             }
 
-            var body = await response.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(body);
-            var text = doc.RootElement
-                .GetProperty("candidates")[0]
-                .GetProperty("content")
-                .GetProperty("parts")[0]
-                .GetProperty("text")
-                .GetString();
-
-            if (string.IsNullOrWhiteSpace(text)) return (usedModel, new List<ParsedScheduleRow>());
-
-            text = text.Trim();
-            if (text.StartsWith("```"))
-            {
-                text = Regex.Replace(text, @"^```[a-zA-Z]*\s*", "");
-                text = Regex.Replace(text, @"\s*```$", "");
-            }
-
-            var parsed = JsonSerializer.Deserialize<List<ParsedScheduleRow>>(text, new JsonSerializerOptions
-            {
-                PropertyNameCaseInsensitive = true
-            }) ?? new List<ParsedScheduleRow>();
-
-            for (int i = 0; i < parsed.Count; i++)
-            {
-                parsed[i].RowIndex = i + 1;
-                if (string.IsNullOrWhiteSpace(parsed[i].RoomName))
-                    parsed[i].RoomName = "Chưa xếp phòng";
-                if (parsed[i].Credits < 1 || parsed[i].Credits > 10)
-                    parsed[i].Credits = 3;
-            }
-            return (usedModel, parsed);
+            return (lastUsedModel, allParsed);
         }
 
         private static int ParseDayOfWeek(string raw)

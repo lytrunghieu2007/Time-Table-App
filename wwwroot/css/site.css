@@ -322,6 +322,39 @@ h2 {
   font-weight: 700;
 }
 
+/* Thẻ Tổng quan theo buổi cho Admin (click mở SessionDetails) */
+.tt-summary-tile {
+  background-color: #f8fbff;
+  border-left: 4px solid #2563eb !important;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+.tt-summary-tile:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 0.45rem 1rem rgba(37, 99, 235, 0.16) !important;
+  background-color: #eff6ff;
+}
+
+[data-theme="dark"] .tt-summary-tile {
+  background-color: #172554;
+  border-left-color: #60a5fa !important;
+}
+
+[data-theme="dark"] .tt-summary-tile:hover {
+  background-color: #1e3a8a;
+}
+
+/* Thẻ phòng học Blazor Live Map */
+.tt-room-card-btn {
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.tt-room-card-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 0.35rem 0.75rem rgba(15, 23, 42, 0.14);
+}
+
 /* ==================== CHẾ ĐỘ IN ẤN / LƯU PDF THỜI KHÓA BIỂU ==================== */
 @media print {
   @page {

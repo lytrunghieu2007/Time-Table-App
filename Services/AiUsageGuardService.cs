@@ -26,6 +26,7 @@ namespace TimetableApp.Services
         private static readonly SemaphoreSlim _quotaLock = new(1, 1);
         private static long _cacheHits;
         private static long _cacheStores;
+        private static long _cacheGeneration = 1;
 
         public AiUsageGuardService(
             IMemoryCache cache,
@@ -39,6 +40,12 @@ namespace TimetableApp.Services
 
         public long TotalCacheHits => Interlocked.Read(ref _cacheHits);
         public long TotalCacheEntries => Interlocked.Read(ref _cacheStores);
+
+        // Tăng thế hệ Cache khi Admin đổi/lưu mới Gemini API Key để vô hiệu hóa toàn bộ bản cache cũ lập tức
+        public void InvalidateCacheGeneration()
+        {
+            Interlocked.Increment(ref _cacheGeneration);
+        }
 
         // Tính khóa Cache SHA-256 từ toàn bộ byte file + nội dung chữ + ngữ cảnh (đảm bảo 50 người gửi cùng 1 ảnh chỉ gọi AI 1 lần!)
         public (string CacheKey, string ShortHash) ComputeSha256Key(
@@ -67,7 +74,8 @@ namespace TimetableApp.Services
 
             var hashBytes = sha.ComputeHash(ms.ToArray());
             var hex = Convert.ToHexString(hashBytes).ToLowerInvariant();
-            return ($"ai_sha256:{scope}:{hex}", hex.Substring(0, 12));
+            var gen = Interlocked.Read(ref _cacheGeneration);
+            return ($"ai_sha256:g{gen}:{scope}:{hex}", hex.Substring(0, 12));
         }
 
         // Lưu & đọc dưới dạng JSON bất biến để nhiều người dùng đồng thời không ghi đè dữ liệu lẫn nhau

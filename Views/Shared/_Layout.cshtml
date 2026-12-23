@@ -2,6 +2,7 @@
 @{
     var currentUrl = Context.Request.Path + Context.Request.QueryString;
     int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var currentUserId);
+    int.TryParse(User.FindFirstValue("TeacherId"), out var currentTeacherId);
     var displayName = User.FindFirstValue("FullName") ?? User.Identity?.Name ?? "";
 }
 <!DOCTYPE html>
@@ -71,6 +72,8 @@
                                 </a>
                                 <ul class="dropdown-menu shadow-sm">
                                     <li><a class="dropdown-item fw-semibold text-primary" asp-controller="Dashboard" asp-action="Index">📊 @Lang.T("Thống kê hệ thống", "System Dashboard")</a></li>
+                                    <li><a class="dropdown-item fw-semibold text-success" asp-controller="Rooms" asp-action="LiveMap">🏢 @Lang.T("Sơ đồ phòng trực tiếp (Blazor)", "Live Room Map (Blazor)")</a></li>
+                                    <li><a class="dropdown-item fw-semibold text-primary" asp-controller="Schedules" asp-action="AutoOptimize">🧩 @Lang.T("Tối ưu ghép khe tiết (Phòng < Lớp)", "Smart Room-Gap Packing")</a></li>
                                     <li><a class="dropdown-item" asp-controller="MakeupRequests" asp-action="Index">📝 @Lang.T("Duyệt dạy bù / Đổi lịch", "Makeup & Reschedule Approvals")</a></li>
                                     <li><a class="dropdown-item" asp-controller="Classes" asp-action="StudentApprovals">🎓 @Lang.T("Duyệt đăng ký & Hồ sơ SV", "Student Approvals & Profiles")</a></li>
                                     <li><a class="dropdown-item" asp-controller="ClassActivities" asp-action="Index">🎉 @Lang.T("Hoạt động lớp", "Class Activities")</a></li>
@@ -88,6 +91,7 @@
                                 </a>
                                 <ul class="dropdown-menu shadow-sm">
                                     <li><a class="dropdown-item fw-semibold text-primary" asp-controller="Dashboard" asp-action="Index">📊 @Lang.T("Thống kê tiến độ dạy", "Teaching Progress")</a></li>
+                                    <li><a class="dropdown-item fw-semibold text-success" asp-controller="Rooms" asp-action="LiveMap">🏢 @Lang.T("Sơ đồ phòng trực tiếp (Blazor)", "Live Room Map (Blazor)")</a></li>
                                     <li><a class="dropdown-item" asp-controller="MakeupRequests" asp-action="Index">📝 @Lang.T("Đổi lịch / Dạy bù", "Reschedule / Makeup")</a></li>
                                     <li><a class="dropdown-item" asp-controller="Classes" asp-action="StudentApprovals">🎓 @Lang.T("Duyệt & Hồ sơ SV lớp CN", "Homeroom Student Approvals")</a></li>
                                     <li><a class="dropdown-item" asp-controller="ClassActivities" asp-action="Index">🎉 @Lang.T("Hoạt động lớp chủ nhiệm", "Homeroom Activities")</a></li>
@@ -109,10 +113,20 @@
                         }
                     </ul>
 
-                    @* Cụm Chuông thông báo + Tài khoản + Chuyển giao diện (Sáng/Tối/Đông ấm) + Ngôn ngữ VN/EN *@
+                    @* Cụm Tìm nhanh Blazor + Chuông thông báo + Tài khoản + Sáng/Tối + Tuyết + Ngôn ngữ VN/EN *@
                     <ul class="navbar-nav ms-auto align-items-lg-center gap-2 mt-2 mt-lg-0">
                         @if (User.Identity != null && User.Identity.IsAuthenticated)
                         {
+                            if (User.IsInRole("Admin") || User.IsInRole("Teacher"))
+                            {
+                                <li class="nav-item">
+                                    <component type="typeof(TimeTableApp.Components.GlobalQuickSearch)"
+                                               render-mode="ServerPrerendered"
+                                               param-IsEnglish="@Lang.IsEnglish"
+                                               param-IsAdmin="@User.IsInRole("Admin")"
+                                               param-TeacherId="@currentTeacherId" />
+                                </li>
+                            }
                             <li class="nav-item">
                                 <component type="typeof(TimeTableApp.Components.NotificationBell)"
                                            render-mode="ServerPrerendered"

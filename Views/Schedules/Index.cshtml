@@ -16,6 +16,26 @@
     bool isStudent = ViewBag.IsStudent == true;
     bool isClassLeader = ViewBag.IsClassLeader == true;
     bool hasConflictEvents = ViewBag.HasConflictEvents == true;
+    bool adminSummaryMode = ViewBag.AdminSummaryMode == true;
+    bool hasSpecificFilter = ViewBag.HasSpecificFilter == true;
+    int totalRoomsCount = ViewBag.TotalRoomsCount is int trc ? trc : 0;
+
+    string GetBuildingShort(string? rName)
+    {
+        if (string.IsNullOrWhiteSpace(rName)) return "Khác";
+        var clean = rName.Trim().ToUpperInvariant();
+        var dot = clean.IndexOf('.');
+        if (dot > 0 && dot <= 4) return clean.Substring(0, dot);
+        if (clean.Length >= 2 && char.IsLetter(clean[0]) && char.IsDigit(clean[1])) return clean.Substring(0, 2);
+        return "Khác";
+    }
+
+    var summarySessions = new (string Key, string Emoji, string Label, string PeriodLabel, int MinP, int MaxP, string BadgeCss)[]
+    {
+        ("Morning", "☀️", Lang.T("Buổi Sáng", "Morning"), Lang.T("Tiết 1 → 5", "P1 → P5"), 1, 5, "bg-warning text-dark"),
+        ("Afternoon", "🌤️", Lang.T("Buổi Chiều", "Afternoon"), Lang.T("Tiết 6 → 10", "P6 → P10"), 6, 10, "bg-info text-dark"),
+        ("Evening", "🌙", Lang.T("Buổi Tối", "Evening"), Lang.T("Tiết 11 → 13", "P11 → P13"), 11, 15, "bg-dark text-white")
+    };
 
     DateTime weekStart = ViewBag.WeekStart is DateTime ws ? ws : DateTime.Today;
     DateTime weekEnd = ViewBag.WeekEnd is DateTime we ? we : weekStart.AddDays(6);
@@ -252,6 +272,7 @@
 
         @if (isAdmin)
         {
+            <a asp-action="AutoOptimize" class="btn btn-outline-primary btn-sm fw-semibold">🧩 @Lang.T("Ghép khe tiết", "Room Optimizer")</a>
             <a asp-controller="ExcelImport" asp-action="Index" class="btn btn-outline-success btn-sm">🤖 @Lang.T("AI Import Excel", "AI Excel Import")</a>
             <a asp-action="Create" class="btn btn-primary btn-sm fw-semibold">@Lang.T("+ Xếp lịch / Ghép lớp", "+ Add / Merge Schedule")</a>
         }
@@ -383,17 +404,212 @@
             </div>
         </form>
 
-        @* Chú thích màu sắc trực quan *@
-        <div class="d-flex flex-wrap gap-2 mt-2 pt-2 border-top small">
-            <span><span class="badge bg-primary">&nbsp;</span> @Lang.T("Lịch cố định", "Regular")</span>
-            <span><span class="badge bg-warning text-dark">&nbsp;</span> @Lang.T("Lịch dạy bù (Ưu tiên)", "Makeup (Priority)")</span>
-            <span><span class="badge bg-success">&nbsp;</span> @Lang.T("Hoạt động lớp", "Class Activity")</span>
-            <span><span class="badge bg-secondary">&nbsp;</span> @Lang.T("Lịch tự do cá nhân", "Personal")</span>
-            <span><span class="badge bg-danger">&nbsp;</span> @Lang.T("Trùng lịch bù", "Conflict")</span>
+        @* Chú thích màu sắc & nút chuyển chế độ Tổng quan / Chi tiết cho Admin *@
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-2 pt-2 border-top small">
+            <div class="d-flex flex-wrap gap-2">
+                <span><span class="badge bg-primary">&nbsp;</span> @Lang.T("Lịch cố định", "Regular")</span>
+                <span><span class="badge bg-warning text-dark">&nbsp;</span> @Lang.T("Lịch dạy bù (Ưu tiên)", "Makeup (Priority)")</span>
+                <span><span class="badge bg-success">&nbsp;</span> @Lang.T("Hoạt động lớp", "Class Activity")</span>
+                <span><span class="badge bg-secondary">&nbsp;</span> @Lang.T("Lịch tự do cá nhân", "Personal")</span>
+                <span><span class="badge bg-danger">&nbsp;</span> @Lang.T("Trùng lịch bù", "Conflict")</span>
+            </div>
+            @if (isAdmin && !hasSpecificFilter)
+            {
+                <div class="btn-group btn-group-sm" role="group">
+                    <a asp-action="Index" asp-route-semesterId="@selectedSemesterId" asp-route-weekDate="@currentWeekStr" asp-route-viewMode="summary"
+                       class="btn @(adminSummaryMode ? "btn-primary fw-semibold" : "btn-outline-secondary")">
+                        📊 @Lang.T("Tổng quan theo buổi", "Session Overview")
+                    </a>
+                    <a asp-action="Index" asp-route-semesterId="@selectedSemesterId" asp-route-weekDate="@currentWeekStr" asp-route-viewMode="detail"
+                       class="btn @(!adminSummaryMode ? "btn-primary fw-semibold" : "btn-outline-secondary")">
+                        📋 @Lang.T("Lưới chi tiết", "Detailed Grid")
+                    </a>
+                </div>
+            }
         </div>
     </div>
 </div>
 
+@if (adminSummaryMode)
+{
+    @* ================= PHẦN 3-ADMIN: CHẾ ĐỘ TỔNG QUAN THEO BUỔI (GỌN NHẸ — CLICK ĐỂ XEM CHI TIẾT TẤT CẢ CÁC LỚP) ================= *@
+    <div class="alert alert-info py-2 px-3 small d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 tt-no-print">
+        <span>
+            💡 <strong>@Lang.T("Chế độ Tổng quan Admin:", "Admin Overview Mode:")</strong>
+            @Lang.T("Mỗi ô tóm tắt tổng số lịch học trong buổi (theo 4 tòa C2, C3, C5, C6). Bấm vào bất kỳ buổi nào để xem bảng thống kê chi tiết tất cả các lớp học trong buổi đó — hoặc lọc 1 Lớp/GV/Phòng ở trên để xem lưới tiết chi tiết.", "Each cell summarizes all classes in that session by building. Click any cell to inspect all classes in detail, or filter by Class/Lecturer/Room above.")
+        </span>
+    </div>
+
+    @* BẢN DESKTOP: 3 HÀNG (SÁNG / CHIỀU / TỐI) × 7 NGÀY *@
+    <div class="d-none d-lg-block table-responsive shadow-sm rounded bg-white">
+        <table class="table table-bordered align-middle text-center mb-0">
+            <thead class="table-dark">
+                <tr>
+                    <th style="width: 11%;">@Lang.T("Buổi / Thứ", "Session / Day")</th>
+                    @for (int day = 2; day <= 8; day++)
+                    {
+                        var colDate = weekStart.AddDays(day - 2);
+                        bool isToday = colDate.Date == DateTime.Today;
+                        bool isSunday = day == 8;
+                        string thBg = isToday ? "background-color: #1d4ed8;" : (isSunday ? "background-color: #3b2f4a;" : "");
+                        <th style="width: 12.7%; @thBg">
+                            <div>
+                                @Lang.DayName(day)
+                                @if (isToday)
+                                {
+                                    <span class="badge bg-warning text-dark ms-1" style="font-size: 0.65rem;">@Lang.T("Hôm nay", "Today")</span>
+                                }
+                            </div>
+                            <div class="small fw-normal @(isToday ? "text-warning fw-semibold" : "text-light opacity-75")">
+                                @colDate.ToString("dd/MM/yyyy")
+                            </div>
+                        </th>
+                    }
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var ses in summarySessions)
+                {
+                    <tr>
+                        <td class="bg-light fw-bold py-3">
+                            <div class="fs-5">@ses.Emoji</div>
+                            <div>@ses.Label</div>
+                            <span class="badge @ses.BadgeCss mt-1" style="font-size: 0.72rem;">@ses.PeriodLabel</span>
+                        </td>
+                        @for (int day = 2; day <= 8; day++)
+                        {
+                            var colDate = weekStart.AddDays(day - 2);
+                            bool isTodayCol = colDate.Date == DateTime.Today;
+                            bool isSundayCol = day == 8;
+
+                            var cellScheds = Model
+                                .Where(s => s.DayOfWeek == day && s.StartPeriod <= ses.MaxP && s.EndPeriod >= ses.MinP)
+                                .ToList();
+                            var cellActs = approvedActivities
+                                .Where(a => a.DayOfWeek == day && a.StartPeriod <= ses.MaxP && a.EndPeriod >= ses.MinP)
+                                .ToList();
+
+                            int totalCount = cellScheds.Count;
+                            int makeupCnt = cellScheds.Count(s => s.ScheduleType == "Makeup");
+                            int usedRooms = cellScheds.Select(s => s.RoomId).Distinct().Count();
+                            var bldgMap = cellScheds
+                                .GroupBy(s => GetBuildingShort(s.Room?.RoomName))
+                                .OrderBy(g => g.Key)
+                                .ToList();
+
+                            <td class="p-2 align-middle @(isTodayCol ? "tt-cell-today" : (isSundayCol ? "tt-cell-sunday" : ""))" style="height: 148px;">
+                                @if (totalCount == 0 && cellActs.Count == 0)
+                                {
+                                    <a asp-action="SessionDetails"
+                                       asp-route-date="@colDate.ToString("yyyy-MM-dd")"
+                                       asp-route-session="@ses.Key"
+                                       asp-route-semesterId="@selectedSemesterId"
+                                       class="text-decoration-none text-muted small d-block py-4 opacity-75">
+                                        <div>@Lang.T("Trống lịch", "No classes")</div>
+                                    </a>
+                                }
+                                else
+                                {
+                                    <a asp-action="SessionDetails"
+                                       asp-route-date="@colDate.ToString("yyyy-MM-dd")"
+                                       asp-route-session="@ses.Key"
+                                       asp-route-semesterId="@selectedSemesterId"
+                                       class="card tt-summary-tile text-decoration-none text-start shadow-sm border-0 h-100">
+                                        <div class="card-body p-2 d-flex flex-column justify-content-between">
+                                            <div>
+                                                <div class="d-flex justify-content-between align-items-center mb-1">
+                                                    <span class="fw-bold text-primary fs-6">📚 @totalCount <span class="small fw-semibold">@Lang.T("môn/lớp", "classes")</span></span>
+                                                </div>
+
+                                                @if (bldgMap.Any())
+                                                {
+                                                    <div class="d-flex flex-wrap gap-1 mb-1">
+                                                        @foreach (var b in bldgMap)
+                                                        {
+                                                            <span class="badge bg-light text-dark border" style="font-size: 0.68rem;">@b.Key: @b.Count()</span>
+                                                        }
+                                                    </div>
+                                                }
+
+                                                <div class="d-flex flex-wrap gap-1">
+                                                    @if (makeupCnt > 0)
+                                                    {
+                                                        <span class="badge bg-warning text-dark" style="font-size: 0.68rem;">⚡ @makeupCnt @Lang.T("bù", "makeup")</span>
+                                                    }
+                                                    @if (cellActs.Count > 0)
+                                                    {
+                                                        <span class="badge bg-success" style="font-size: 0.68rem;">🎉 @cellActs.Count @Lang.T("HĐ", "act")</span>
+                                                    }
+                                                </div>
+                                            </div>
+
+                                            <div class="mt-2 pt-1 border-top d-flex justify-content-between align-items-center" style="font-size: 0.72rem;">
+                                                <span class="text-muted">🚪 @usedRooms/@totalRoomsCount</span>
+                                                <span class="text-primary fw-semibold">@Lang.T("Chi tiết →", "Details →")</span>
+                                            </div>
+                                        </div>
+                                    </a>
+                                }
+                            </td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+
+    @* BẢN MOBILE CHO CHẾ ĐỘ TỔNG QUAN ADMIN *@
+    <div class="d-lg-none">
+        <div class="d-flex overflow-auto gap-2 pb-2 mb-3">
+            @for (int day = 2; day <= 8; day++)
+            {
+                var colDate = weekStart.AddDays(day - 2);
+                bool isActive = day == defaultMobileDay;
+                var shortDay = day == 8 ? Lang.T("CN", "Sun") : Lang.T($"T{day}", Lang.DayName(day).Substring(0, 3));
+                <button type="button"
+                        class="btn @(day == 8 ? "btn-outline-secondary" : "btn-outline-primary") btn-sm mobile-day-pill @(isActive ? "active" : "")"
+                        data-mobile-day="@day"
+                        onclick="selectMobileDay(@day)">
+                    <div class="fw-bold">@shortDay</div>
+                    <div style="font-size: 0.72rem;">@colDate.ToString("dd/MM")</div>
+                </button>
+            }
+        </div>
+        @for (int day = 2; day <= 8; day++)
+        {
+            var colDate = weekStart.AddDays(day - 2);
+            <div class="mobile-day-panel @(day == defaultMobileDay ? "" : "d-none")" id="mobile-day-@day">
+                <h6 class="fw-bold text-primary mb-2">@Lang.DayName(day) — @colDate.ToString("dd/MM/yyyy")</h6>
+                @foreach (var ses in summarySessions)
+                {
+                    var cellScheds = Model.Where(s => s.DayOfWeek == day && s.StartPeriod <= ses.MaxP && s.EndPeriod >= ses.MinP).ToList();
+                    var cellActs = approvedActivities.Where(a => a.DayOfWeek == day && a.StartPeriod <= ses.MaxP && a.EndPeriod >= ses.MinP).ToList();
+                    <a asp-action="SessionDetails"
+                       asp-route-date="@colDate.ToString("yyyy-MM-dd")"
+                       asp-route-session="@ses.Key"
+                       asp-route-semesterId="@selectedSemesterId"
+                       class="card tt-summary-tile text-decoration-none shadow-sm border-0 mb-2">
+                        <div class="card-body p-3 d-flex justify-content-between align-items-center">
+                            <div>
+                                <div class="fw-bold text-dark">@ses.Emoji @ses.Label <span class="badge @ses.BadgeCss ms-1">@ses.PeriodLabel</span></div>
+                                <div class="small text-muted mt-1">
+                                    📚 <strong class="text-primary">@cellScheds.Count</strong> @Lang.T("lịch học", "classes")
+                                    @if (cellActs.Count > 0)
+                                    {
+                                        <span> • 🎉 @cellActs.Count @Lang.T("hoạt động", "activities")</span>
+                                    }
+                                </div>
+                            </div>
+                            <span class="btn btn-outline-primary btn-sm">@Lang.T("Chi tiết →", "Details →")</span>
+                        </div>
+                    </a>
+                }
+            </div>
+        }
+    </div>
+}
+else
+{
 @* ================= PHẦN 3A: GIAO DIỆN MÁY TÍNH (DESKTOP GRID 3 BUỔI) ================= *@
 <div class="d-none d-lg-block table-responsive shadow-sm rounded bg-white">
     <table class="table table-bordered align-middle text-center mb-0">
@@ -777,6 +993,7 @@
         </div>
     }
 </div>
+}
 
 @* ================= MODAL THÊM / DỜI LỊCH TỰ DO CÁ NHÂN (GV & SV) ================= *@
 @if (isTeacher || isStudent)

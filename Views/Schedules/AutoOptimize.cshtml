@@ -1,0 +1,20 @@
+@{
+    ViewData["Title"] = Lang.T("Xếp & Ghép khe tiết tối ưu (Số phòng < Số lớp)", "Smart Room-Gap Packing Optimizer");
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
+    <div>
+        <h2 class="text-primary fw-bold mb-0">🧩 @Lang.T("Tối ưu Xếp lịch & Ghép khe tiết trống (Số phòng < Số lớp)", "Smart Room-Gap Packing Optimizer (Rooms < Classes)")</h2>
+        <div class="small text-muted">
+            @Lang.T("Áp dụng thuật toán Best-Fit Interval Bin-Packing trên Blazor Server: tự động ghép lớp học 2 tiết vào khe trống Tiết 4→5 của phòng đang có lớp học Tiết 1→3 để tối đa hiệu suất phòng học.", "Best-Fit Interval Bin-Packing on Blazor Server: automatically packs 2-period classes into residual P4→5 gaps of rooms hosting P1→3 classes.")
+        </div>
+    </div>
+    <a asp-controller="Schedules" asp-action="Index" class="btn btn-outline-secondary btn-sm">
+        ← @Lang.T("Thời khóa biểu", "Timetable")
+    </a>
+</div>
+
+<component type="typeof(TimeTableApp.Components.SmartRoomOptimizer)"
+           render-mode="ServerPrerendered"
+           param-IsEnglish="@Lang.IsEnglish"
+           param-CurrentUsername="@(User.Identity?.Name ?? "admin")" />

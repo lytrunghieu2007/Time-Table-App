@@ -126,6 +126,7 @@ namespace TimetableApp.Controllers
 
             int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var uid);
             ViewBag.AiQuota = await _aiGuard.GetQuotaStatusAsync(uid, User.FindFirstValue(ClaimTypes.Role));
+            ViewBag.HasAiApiKey = _mediaExtract.HasConfiguredApiKey;
         }
 
         // 1. DANH SÁCH YÊU CẦU ĐỔI / XÓA / DẠY BÙ

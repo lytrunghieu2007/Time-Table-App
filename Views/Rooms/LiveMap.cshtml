@@ -1,0 +1,21 @@
+@{
+    ViewData["Title"] = Lang.T("Sơ đồ Phòng học Trực tiếp (Blazor Server)", "Live Room Occupancy Map (Blazor Server)");
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center mt-3 mb-3 gap-2">
+    <div>
+        <h2 class="text-primary fw-bold mb-0">🏢 @Lang.T("Sơ đồ Phòng học Trực tiếp — Tòa C2, C3, C5, C6", "Live Room Occupancy Map — C2, C3, C5, C6")</h2>
+        <div class="small text-muted">
+            @Lang.T("Tương tác thời gian thực bằng Blazor Interactive Server (SignalR) — lọc theo ngày, buổi/tiết, tòa nhà và bấm vào từng phòng để xem lịch chi tiết không cần tải lại trang.", "Real-time interactive Blazor Server map via SignalR — filter by date, session/periods, building, and click any room to inspect its daily schedule with zero page reload.")
+        </div>
+    </div>
+    <a asp-controller="Schedules" asp-action="Index" class="btn btn-outline-secondary btn-sm">
+        ← @Lang.T("Thời khóa biểu", "Timetable")
+    </a>
+</div>
+
+<component type="typeof(TimeTableApp.Components.RoomOccupancyMap)"
+           render-mode="ServerPrerendered"
+           param-IsEnglish="@Lang.IsEnglish"
+           param-IsAdmin="@User.IsInRole("Admin")"
+           param-IsTeacher="@User.IsInRole("Teacher")" />

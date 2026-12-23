@@ -92,15 +92,21 @@ namespace TimetableApp.Services
         private readonly IConfiguration _config;
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly AiUsageGuardService _guard;
+        private readonly GeminiApiClientService _gemini;
 
-        public AiMediaExtractService(IConfiguration config, IHttpClientFactory httpClientFactory, AiUsageGuardService guard)
+        public AiMediaExtractService(
+            IConfiguration config,
+            IHttpClientFactory httpClientFactory,
+            AiUsageGuardService guard,
+            GeminiApiClientService gemini)
         {
             _config = config;
             _httpClientFactory = httpClientFactory;
             _guard = guard;
+            _gemini = gemini;
         }
 
-        public bool HasConfiguredApiKey => !string.IsNullOrWhiteSpace(_config["AiSettings:GeminiApiKey"]);
+        public bool HasConfiguredApiKey => !string.IsNullOrWhiteSpace(_gemini.GetActiveApiKey());
 
         // =================== 1. BÓC TÁCH ĐƠN / ẢNH / TIN NHẮN DẠY BÙ ===================
         public async Task<AiMakeupExtractResult> ExtractMakeupSessionsAsync(
@@ -121,10 +127,14 @@ namespace TimetableApp.Services
                 return new AiMakeupExtractResult { ErrorMessage = "Vui lòng chọn ảnh / file PDF / Word hoặc dán nội dung tin nhắn!" };
             }
 
+            var apiKey = _gemini.GetActiveApiKey();
+            bool hasKey = !string.IsNullOrWhiteSpace(apiKey);
+
             // 1. KIỂM TRA CACHE SHA-256 TRƯỚC (TRÚNG CACHE = 0 TOKEN, KHÔNG TRỪ LƯỢT AI/NGÀY!)
+            // Nếu đang có API Key thì chỉ dùng lại Cache khi kết quả cũ thực sự do AI Gemini sinh ra (UsedAi = true)
             var subjSig = string.Join(",", teacherSubjects.Select(s => s.Id).OrderBy(id => id));
             var (cacheKey, shortHash) = _guard.ComputeSha256Key("makeup_v2", fileBytes, rawText, subjSig);
-            if (_guard.TryGetCached<AiMakeupExtractResult>(cacheKey, out var cached) && cached != null)
+            if (_guard.TryGetCached<AiMakeupExtractResult>(cacheKey, out var cached) && cached != null && (!hasKey || cached.UsedAi))
             {
                 var qStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
                 cached.FromCache = true;
@@ -135,12 +145,11 @@ namespace TimetableApp.Services
                 return cached;
             }
 
-            var apiKey = _config["AiSettings:GeminiApiKey"]?.Trim();
             string? aiError = null;
             AiQuotaStatus quotaStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
             bool quotaBlocked = false;
 
-            if (!string.IsNullOrWhiteSpace(apiKey))
+            if (hasKey)
             {
                 var (allowed, reservedStatus) = await _guard.TryReserveDailyQuotaAsync(userId, userRole);
                 quotaStatus = reservedStatus;
@@ -239,7 +248,10 @@ QUY TẮC BẮT BUỘC:
                             : $"✅ Bộ đọc nội bộ (0 token) đã nhận diện {localSessions.Count} buổi dạy bù (đã lưu Cache SHA-256: {shortHash}).",
                         Sessions = localSessions
                     };
-                    _guard.StoreCached(cacheKey, localRes);
+                    if (!hasKey && aiError == null)
+                    {
+                        _guard.StoreCached(cacheKey, localRes);
+                    }
                     return localRes;
                 }
             }
@@ -292,9 +304,12 @@ QUY TẮC BẮT BUỘC:
                 return new AiActivityExtractResult { ErrorMessage = "Vui lòng chọn ảnh chụp tin nhắn / file hoặc dán nội dung thông báo!" };
             }
 
+            var apiKey = _gemini.GetActiveApiKey();
+            bool hasKey = !string.IsNullOrWhiteSpace(apiKey);
+
             // 1. KIỂM TRA CACHE SHA-256 TRƯỚC (0 TOKEN, KHÔNG TRỪ LƯỢT!)
             var (cacheKey, shortHash) = _guard.ComputeSha256Key("activity", fileBytes, rawText, null);
-            if (_guard.TryGetCached<AiActivityExtractResult>(cacheKey, out var cached) && cached != null)
+            if (_guard.TryGetCached<AiActivityExtractResult>(cacheKey, out var cached) && cached != null && (!hasKey || cached.UsedAi))
             {
                 var qStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
                 cached.FromCache = true;
@@ -305,12 +320,11 @@ QUY TẮC BẮT BUỘC:
                 return cached;
             }
 
-            var apiKey = _config["AiSettings:GeminiApiKey"]?.Trim();
             string? aiError = null;
             AiQuotaStatus quotaStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
             bool quotaBlocked = false;
 
-            if (!string.IsNullOrWhiteSpace(apiKey))
+            if (hasKey)
             {
                 var (allowed, reservedStatus) = await _guard.TryReserveDailyQuotaAsync(userId, userRole);
                 quotaStatus = reservedStatus;
@@ -388,7 +402,10 @@ QUY TẮC BẮT BUỘC:
                 local.Message = aiError != null
                     ? $"⚠️ {aiError} — Đã tự động dùng bộ đọc nội bộ (0 token) để điền form!"
                     : $"✅ Bộ đọc nội bộ (0 token) đã tự điền form (đã lưu Cache SHA-256: {shortHash})!";
-                _guard.StoreCached(cacheKey, local);
+                if (!hasKey && aiError == null)
+                {
+                    _guard.StoreCached(cacheKey, local);
+                }
                 return local;
             }
 
@@ -438,9 +455,12 @@ QUY TẮC BẮT BUỘC:
                 return new AiPersonalEventExtractResult { ErrorMessage = "Vui lòng chọn ảnh / dán ảnh (Ctrl+V) hoặc dán nội dung tin nhắn!" };
             }
 
+            var apiKey = _gemini.GetActiveApiKey();
+            bool hasKey = !string.IsNullOrWhiteSpace(apiKey);
+
             // 1. KIỂM TRA CACHE SHA-256 TRƯỚC (50 SV tải cùng 1 ảnh thông báo -> chỉ tốn 1 lần AI!)
             var (cacheKey, shortHash) = _guard.ComputeSha256Key("personal", fileBytes, rawText, null);
-            if (_guard.TryGetCached<AiPersonalEventExtractResult>(cacheKey, out var cached) && cached != null)
+            if (_guard.TryGetCached<AiPersonalEventExtractResult>(cacheKey, out var cached) && cached != null && (!hasKey || cached.UsedAi))
             {
                 var qStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
                 cached.FromCache = true;
@@ -451,12 +471,11 @@ QUY TẮC BẮT BUỘC:
                 return cached;
             }
 
-            var apiKey = _config["AiSettings:GeminiApiKey"]?.Trim();
             string? aiError = null;
             AiQuotaStatus quotaStatus = await _guard.GetQuotaStatusAsync(userId, userRole);
             bool quotaBlocked = false;
 
-            if (!string.IsNullOrWhiteSpace(apiKey))
+            if (hasKey)
             {
                 var (allowed, reservedStatus) = await _guard.TryReserveDailyQuotaAsync(userId, userRole);
                 quotaStatus = reservedStatus;
@@ -545,7 +564,10 @@ Trả về DUY NHẤT 1 object JSON hợp lệ gồm:
                     EndPeriod = localAct.EndPeriod,
                     Note = string.Join(" | ", new[] { localAct.ParticipantNote, localAct.Description }.Where(s => !string.IsNullOrWhiteSpace(s)))
                 };
-                _guard.StoreCached(cacheKey, localRes);
+                if (!hasKey && aiError == null)
+                {
+                    _guard.StoreCached(cacheKey, localRes);
+                }
                 return localRes;
             }
 
@@ -667,164 +689,16 @@ Trả về DUY NHẤT 1 object JSON hợp lệ gồm:
             byte[]? binaryBytes,
             string? binaryMime)
         {
-            var parts = new List<object>();
             var fullPrompt = string.IsNullOrWhiteSpace(extraText)
                 ? prompt
                 : $"{prompt}\n\nNỘI DUNG VĂN BẢN / TÀI LIỆU:\n{extraText}";
 
-            parts.Add(new { text = fullPrompt });
-
-            if (binaryBytes != null && binaryBytes.Length > 0 && !string.IsNullOrWhiteSpace(binaryMime))
-            {
-                parts.Add(new
-                {
-                    inline_data = new
-                    {
-                        mime_type = binaryMime,
-                        data = Convert.ToBase64String(binaryBytes)
-                    }
-                });
-            }
-
-            var payload = new
-            {
-                contents = new[] { new { parts } },
-                generationConfig = new { responseMimeType = "application/json" }
-            };
-
-            var configuredModel = _config["AiSettings:GeminiModel"] ?? "gemini-3.8-flash";
-            var candidateModels = new List<string>
-            {
-                configuredModel,
-                "gemini-3.8-flash",
-                "gemini-2.5-flash",
-                "gemini-2.5-flash-lite",
-                "gemini-flash-latest"
-            }
-            .Where(m => !string.IsNullOrWhiteSpace(m))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-            var client = _httpClientFactory.CreateClient();
-            client.Timeout = TimeSpan.FromSeconds(50);
-            var jsonPayload = JsonSerializer.Serialize(payload);
-
-            HttpResponseMessage? response = null;
-            string usedModel = configuredModel;
-            string lastError = string.Empty;
-            bool discoveredDynamic = false;
-
-            for (int i = 0; i < candidateModels.Count; i++)
-            {
-                var m = candidateModels[i];
-                var url = $"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent";
-
-                for (int attempt = 0; attempt < 2; attempt++)
-                {
-                    using var reqMsg = new HttpRequestMessage(HttpMethod.Post, url);
-                    reqMsg.Headers.Add("x-goog-api-key", apiKey);
-                    reqMsg.Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
-
-                    response = await client.SendAsync(reqMsg);
-                    if (response.IsSuccessStatusCode)
-                    {
-                        usedModel = m;
-                        break;
-                    }
-
-                    var statusCode = (int)response.StatusCode;
-                    var errBody = await response.Content.ReadAsStringAsync();
-                    lastError = $"HTTP {statusCode} ({m}): {(errBody.Length > 150 ? errBody.Substring(0, 150) : errBody)}";
-
-                    if (statusCode == 503 && attempt == 0)
-                    {
-                        await Task.Delay(1200);
-                        continue;
-                    }
-                    break;
-                }
-
-                if (response != null && response.IsSuccessStatusCode) break;
-
-                int code = response != null ? (int)response.StatusCode : 0;
-                if (code == 401 || code == 403) break;
-
-                if (i == candidateModels.Count - 1 && !discoveredDynamic)
-                {
-                    discoveredDynamic = true;
-                    var live = await DiscoverLiveModelsAsync(client, apiKey);
-                    foreach (var lm in live)
-                    {
-                        if (!candidateModels.Contains(lm, StringComparer.OrdinalIgnoreCase))
-                            candidateModels.Add(lm);
-                    }
-                }
-            }
-
-            if (response == null || !response.IsSuccessStatusCode)
-                throw new InvalidOperationException(lastError);
-
-            var body = await response.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(body);
-            var text = doc.RootElement
-                .GetProperty("candidates")[0]
-                .GetProperty("content")
-                .GetProperty("parts")[0]
-                .GetProperty("text")
-                .GetString() ?? string.Empty;
-
-            text = text.Trim();
-            if (text.StartsWith("```"))
-            {
-                text = Regex.Replace(text, @"^```[a-zA-Z]*\s*", "");
-                text = Regex.Replace(text, @"\s*```$", "");
-            }
-
-            return (usedModel, text.Trim());
-        }
-
-        private static async Task<List<string>> DiscoverLiveModelsAsync(HttpClient client, string apiKey)
-        {
-            var found = new List<string>();
-            try
-            {
-                using var req = new HttpRequestMessage(HttpMethod.Get, "https://generativelanguage.googleapis.com/v1beta/models");
-                req.Headers.Add("x-goog-api-key", apiKey);
-                var resp = await client.SendAsync(req);
-                if (!resp.IsSuccessStatusCode) return found;
-
-                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-                if (!doc.RootElement.TryGetProperty("models", out var arr)) return found;
-
-                foreach (var item in arr.EnumerateArray())
-                {
-                    var name = item.TryGetProperty("name", out var n) ? n.GetString() : null;
-                    if (string.IsNullOrWhiteSpace(name)) continue;
-
-                    bool ok = false;
-                    if (item.TryGetProperty("supportedGenerationMethods", out var methods))
-                    {
-                        foreach (var m in methods.EnumerateArray())
-                        {
-                            if (string.Equals(m.GetString(), "generateContent", StringComparison.OrdinalIgnoreCase))
-                            {
-                                ok = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (!ok) continue;
-
-                    var shortName = name.StartsWith("models/", StringComparison.OrdinalIgnoreCase) ? name.Substring(7) : name;
-                    if (shortName.Contains("gemini", StringComparison.OrdinalIgnoreCase) &&
-                        !shortName.Contains("embedding", StringComparison.OrdinalIgnoreCase))
-                    {
-                        found.Add(shortName);
-                    }
-                }
-                return found.OrderByDescending(m => m.Contains("flash", StringComparison.OrdinalIgnoreCase)).Take(4).ToList();
-            }
-            catch { return found; }
+            return await _gemini.GenerateJsonAsync(
+                apiKey,
+                fullPrompt,
+                binaryBytes,
+                binaryMime,
+                perModelTimeoutSeconds: 28);
         }
 
         // =================== ÁNH XẠ & BỘ ĐỌC NỘI BỘ DỰ PHÒNG ===================
